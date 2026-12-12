@@ -113,7 +113,7 @@ pub struct Studio {
     right: f32,
     font: u32,
     cover: Bitmap,
-    logo: Bitmap,
+    pub(super) logo: Bitmap,
     panel: &'static str,
     form: Form,
     docs: Documents,

@@ -4,7 +4,13 @@
 
 ## 开始写作
 
-macOS 打开 `dist/叙炉.app`。Windows 请将 `ForgeStudio-Windows-x64.zip` 完整解压到固定目录，双击 `forge-studio.exe`，保留同目录下的两个辅助程序和 cloud 文件夹。当前 Windows 包为未签名的交叉编译测试版，未在 Windows 真机验证。首次打开空书库时，点击「新建作品」或「导入书稿」。在创建或导入之前，书库里没有作品。
+从 [GitHub Releases](https://github.com/Carey996/forge-studio/releases/latest) 下载对应系统的安装包。
+
+- **macOS（Apple 芯片）** 打开 DMG，把「叙炉」拖进「应用程序」，弹出磁盘映像后从「应用程序」启动。应用使用本地临时签名，未经过 Apple 公证。
+- **Windows x64** 双击 MSI 安装，需要管理员权限。安装后从开始菜单搜索「叙炉」，卸载可在系统设置的「已安装的应用」中完成。Windows 包未签名，已交叉编译和解包检查，尚未在 Windows 真机验证。
+- **便携版** 两个平台都提供 ZIP。请完整解压，macOS 打开「叙炉.app」，Windows 双击 `forge-studio.exe`，保留同目录下的两个辅助程序和 cloud 文件夹。
+
+首次打开为空书库，点击「新建作品」或「导入书稿」开始写作。
 
 1. 点顶部「我的书库」，在书库新建作品，或选择「导入书稿」。每个 UTF-8 的 TXT 或 Markdown 文件作为一章，按文件名自然排序。开头的「第001章 标题」会识别为章名。合计不超过 30 MB，每章不超过 2 MB。
 2. 「故事设定」里写下背景、人物关系、时间线与文风。从左栏「作品资料」分别管理人物和参考文档。用目录旁的加号建立新章节。点击章名或细纲即可编辑。
@@ -56,7 +62,7 @@ API 密钥保存在 macOS 钥匙串或 Windows 凭据管理器，服务名为 `l
 - **使用 API Key**。在「本地 Agent → 管理 API → 添加 Gemini」填写 Google AI Studio 的 API Key。预设使用 [Google 官方兼容接口](https://ai.google.dev/gemini-api/docs/openai)，默认 `gemini-3.1-flash-lite`，可换为账号有权使用的[其他文本模型](https://ai.google.dev/gemini-api/docs/models)。若保存多套配置，请分别命名。此方式不依赖 Node 或 Gemini CLI。
 - **从外部 Gemini 会话访问作品**。点「MCP 接入」，选择 Gemini CLI 和当前作品的角色，点「一键接入」，新开 Gemini 会话即可使用。连接写入用户级配置，支持核对和断开。本地写作任务不需要注册 MCP。
 - 叙炉在作品工作区使用 [Gemini CLI 非交互模式](https://geminicli.com/docs/cli/headless/)工作，限制工具、扩展和 MCP，仅读取成功结果的 response。CLI 仍使用自己的登录和会话存储，稿件可能通过所选客户端发送给服务商。叙炉不读取或转换 CLI 登录凭据。
-- 本机验证版本为 `@google/gemini-cli@0.73.0`。可按[官方文档](https://geminicli.com/docs/get-started/installation/)安装到 PATH，也可在 macOS 独立安装到叙炉目录。Windows 的压缩包不包含 Node.js 和外部 CLI。
+- 本机验证版本为 `@google/gemini-cli@0.73.0`。可按[官方文档](https://geminicli.com/docs/get-started/installation/)安装到 PATH，也可在 macOS 独立安装到叙炉目录。Windows 安装包和便携版均不包含 Node.js 和外部 CLI。
 
 ```sh
 npm install --prefix "$HOME/Library/Application Support/Forge Studio/clients/gemini" --ignore-scripts --no-audit --no-fund --save-exact @google/gemini-cli@0.73.0
@@ -136,6 +142,8 @@ cargo build --locked --release --bins --features pipeline
 py -3 scripts/bundle_windows.py
 ```
 
+生成 MSI 还需要 msitools 0.106 的 `wixl`、`msibuild` 和 `msiinfo`。将它们加入 PATH 后给打包脚本追加 `--msi`。MSI 和 ZIP 使用同一份文件清单，输出到 `dist/`。
+
 Windows 默认书库位于 `%USERPROFILE%\Documents\叙炉书库`，API 和云文档配置位于 `%LOCALAPPDATA%\Forge Studio`。外部 CLI 支持在 PATH 或 FORGE_CLI_DIR 内查找 .exe 和 .cmd。只在使用云文档时需要 Node.js 22+。已配置 GNU 交叉编译器和 Rust 目标时也可运行 `python3 scripts/bundle_windows.py --target x86_64-pc-windows-gnu`。
 
 如在另一台 Mac 上安装 WorkBuddy Code CLI，可以使用 PATH 内的 `codebuddy`，或将官方包独立安装到叙炉的用户目录。后者只在本机安装，不包含在应用包中。
@@ -144,7 +152,9 @@ Windows 默认书库位于 `%USERPROFILE%\Documents\叙炉书库`，API 和云�
 npm install --prefix "$HOME/Library/Application Support/Forge Studio/clients/workbuddy" --ignore-scripts --no-audit --no-fund --save-exact @tencent-ai/codebuddy-code@2.191.0
 ```
 
-需要 macOS、Xcode 命令行工具和 Rust stable。执行 `scripts/bundle.sh` 构建本机架构、临时签名的应用包。源码运行可先执行 `cargo build --bins --features pipeline` 再启动 `target/debug/forge-studio`。不启用 pipeline 时可独立编译书库和 MCP 服务。
+需要 macOS、Xcode 命令行工具和 Rust stable。执行 `scripts/bundle.sh` 构建本机架构、临时签名的应用包。安装 `dmgbuild` 2.0 后，执行 `scripts/bundle.sh release --dmg` 可同时生成带「应用程序」快捷方式的 DMG。两个平台的打包脚本均支持用 `FORGE_NOTICES` 指定第三方许可说明文件的绝对路径。
+
+源码运行可先执行 `cargo build --bins --features pipeline` 再启动 `target/debug/forge-studio`。不启用 pipeline 时可独立编译书库和 MCP 服务。
 
 CPUI 测试在临时书库验证中文预编辑、提交、撤销重做、切章、冲突保护和面板关闭。用 `CPUI_UPDATE_SNAPSHOTS=1 cargo test --release --bin forge-studio locate_ime_undo_redo_save` 更新示例图片。
 

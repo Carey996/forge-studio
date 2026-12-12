@@ -9,6 +9,7 @@ fn main() -> anyhow::Result<()> {
     let app = workbench::Studio::new(forge_studio::store::default_root()?)?;
     let options = Options::new("叙炉 · 小说工作室")
         .size(1320, 835)
+        .icon(app.logo.clone())
         .min_size(1050, 680)
         .theme(theme());
     cpui::run(options, app).map_err(|e| anyhow::anyhow!(e.to_string()))
