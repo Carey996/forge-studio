@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><style>
+    body {
+      font: 14px/1.6 system-ui;
+      color: #292c28;
+      width: 340px;
+      padding: 12px;
+      background: #faf9f6;
+    }
+    textarea,
+    button {
+      font: inherit;
+      padding: 8px;
+      border: 1px solid #dddad2;
+      border-radius: 8px;
+      background: white;
+    }
+    textarea {
+      width: 100%;
+      box-sizing: border-box;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:first-of-type {
+      color: white;
+      background: #b74e29;
+    }
+    p {
+      overflow-wrap: anywhere;
+    }
+    small {
+      color: #63685e;
+    }
+  </style>
+  <h3>叙炉 · 草稿助手</h3>
+  <small
+    >在叙炉「投稿」中复制草稿包。打开对应作品的新章节，核对作品、分卷和章号后粘贴到下方。平台可能自动保存。</small
+  >
+  <textarea rows="3" id="source" placeholder="在此粘贴草稿包"></textarea>
+  <p id="summary"></p>
+  <button id="fill">填入空白页</button>
+  <button id="verify">核对当前页</button>
+  <p id="result" role="status"></p>
+  <small>只核对当前页面的标题与正文。请自行检查排版、保存和发布状态。</small>
+  <script src="editor.js"></script>
+  <script src="popup.js"></script>
+</html>

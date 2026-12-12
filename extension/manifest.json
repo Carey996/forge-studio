@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "叙炉 · 草稿助手",
+  "version": "0.1.0",
+  "description": "把叙炉定稿填入起点或番茄的空白编辑页，并在当前页面核对文字。不会点击保存或发布。",
+  "permissions": ["activeTab","scripting"],
+  "action": {"default_popup": "popup.html"}
+}

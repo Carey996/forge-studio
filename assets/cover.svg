@@ -1,0 +1,34 @@
+<svg viewBox="0 0 480 258" xmlns="http://www.w3.org/2000/svg" aria-label="薄雾中的海港与灯塔">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#b5c9c7"/><stop offset=".58" stop-color="#f6e8cf"/><stop offset="1" stop-color="#edc99f"/></linearGradient>
+<linearGradient id="bay" x2=".1" y2="1"><stop stop-color="#ecddbd"/><stop offset=".55" stop-color="#99b5ae"/><stop offset="1" stop-color="#5a8589"/></linearGradient>
+<linearGradient id="hill"><stop stop-color="#6d9093"/><stop offset="1" stop-color="#cccfbb"/></linearGradient>
+<filter id="paper"><feTurbulence baseFrequency=".78" numOctaves="3" stitchTiles="stitch"/></filter>
+<path id="bird" d="M0 0Q8 -3 15 4Q19 -2 29 -3Q20 1 15 8Q9 2 0 0" fill="#29474b"/>
+<path id="pine" d="M0 0l-4 16 2 -2 -6 15 4 -2 -7 14h22l-7 -14 4 2 -6 -15 2 2Z"/>
+</defs>
+<rect width="480" height="258" fill="url(#sky)"/>
+<circle cx="173" cy="100" r="39" fill="#e7935e"/>
+<path d="M0 86L100 90 172 88 113 95H0M187 107L274 104 291 108 213 110M290 42L368 39 489 47 401 48" fill="#fff5de" opacity=".6"/>
+<path d="M0 90L58 81 120 122 138 119 201 153 223 151 262 135 280 136 324 112 352 110 417 87 480 98V173H0" fill="#adbbb0"/>
+<path d="M0 104L21 99 56 121 70 120 104 136 139 140 180 157 236 161V180H0" fill="url(#hill)"/>
+<path d="M480 86L441 105 409 112 353 148 313 151 260 171H480" fill="#789695"/>
+<path d="M0 169H480V258H0Z" fill="url(#bay)"/>
+<path d="M122 171h85l-47 5 33 2-59 4 44 1-12 5 46 1-71 4 41 3-78 6 57 1-26 7 67 -4-28 -4 20 -4 -18 -3 42 -6 -26 -3 14 -6-26 -2 34 -6Z" fill="#f8daa4"/>
+<path d="M0 125l34 12 19 11 34 5 10 7 38 6 20 9H0Z" fill="#476d73"/>
+<path d="M0 185L90 183M48 191l58 -2M200 180h90M54 216h151M174 224h52M223 192h89M95 233h101" stroke="#f4ead5" stroke-width="2" opacity=".68"/>
+<use href="#bird" x="228" y="62"/><use href="#bird" transform="translate(264 42) scale(.73)"/><use href="#bird" transform="translate(267 76) scale(.53)"/>
+<g fill="#263f46"><path d="M339 151l9-89h19l10 92Z" fill="#f6e6cb"/><path d="M360 64h8l10 90h-15Z" fill="#8a9893"/>
+<path d="M346 84H370L372 102H344Z" fill="#b5553a"/><path d="M344 68h27l5 -6h-37ZM345 45l13 -11 13 11ZM357 29h2v11h-2Z"/>
+<path d="M348 45h19v17h-19Z" fill="#ffbb55" stroke="#233f45" stroke-width="3"/>
+<path d="M357 45V61M340 62V55H375V62" fill="none" stroke="#253e42" stroke-width="1.7"/>
+<path d="M351 73h4v8h-4ZM349 112h5v9h-5ZM350 134h7v15h-7Z"/>
+<path d="M301 151V132h31v19" fill="#f3dfbd"/><path d="M295 134l12 -11h22l10 11ZM306 138h5v8h-5ZM321 138h6v12h-6Z"/>
+</g>
+<g fill="#345861"><use href="#pine" transform="translate(407 103) scale(1.2)"/><use href="#pine" x="393" y="119"/><use href="#pine" transform="translate(428 81) scale(1.9)"/><use href="#pine" transform="translate(454 65) scale(2.3)"/><use href="#pine" transform="translate(476 51) scale(2.5)"/></g>
+<path d="M480 120l-45 20-42 12-23-6-55 3-22 12-13 1-12 11-31 6 35 4 22-1 40 10 33 2 28 15h85" fill="#3b6266"/>
+<path d="M480 134l-27 14-54 8-28 26-31 6-13 14-48 7-31 17-26 2-12 11-54 19H480Z" fill="#213e46"/>
+<path d="M0 207l25 4 9 7 32 5 29 15 30 3 38 17H0Z" fill="#254751"/>
+<g fill="#1b3941"><use href="#pine" transform="translate(3 133) scale(2)"/><use href="#pine" transform="translate(27 165) scale(1.6)"/><use href="#pine" x="47" y="189"/></g>
+<rect width="480" height="258" filter="url(#paper)" opacity=".19" style="mix-blend-mode:multiply"/>
+</svg>

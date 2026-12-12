@@ -1,0 +1,9 @@
+[package]
+name = "novel-engine"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+novel-domain = { path = "../novel-domain" }

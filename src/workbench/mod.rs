@@ -1,0 +1,737 @@
+mod agents;
+mod editor;
+mod materials;
+mod panels;
+mod services;
+mod workspace;
+use crate::jobs;
+use anyhow::{Context, Result, ensure};
+use cpui::{App, Bitmap, Color, FileDialog, IconName as I, Shortcut, Ui, Window};
+use forge_studio::{cloud, connect, desktop, local};
+use serde_json::{Value, json};
+use services::Documents;
+use std::{
+    path::PathBuf,
+    sync::{atomic::Ordering, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn s(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn num(v: &Value) -> u64 {
+    v.as_u64().unwrap_or_default()
+}
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn blocked(v: &Value) -> bool {
+    list(v)
+        .iter()
+        .any(|a| list(&a["issues"]).iter().any(|i| i["level"] == "block"))
+}
+fn count(text: &str) -> usize {
+    text.chars().filter(|c| !c.is_whitespace()).count()
+}
+fn open(path: &str) -> Result<()> {
+    forge_studio::system::open(path)
+}
+fn choices(values: &[(&str, &str)]) -> Vec<(String, String)> {
+    values
+        .iter()
+        .map(|(v, l)| (v.to_string(), l.to_string()))
+        .collect()
+}
+fn info(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
+    ui.text(text).muted().text_size(13).w_fill();
+}
+fn tool(ui: &mut Ui<'_>, icon: I, label: &str) -> bool {
+    ui.button(label).icon(icon).ghost().clicked()
+}
+fn icon(ui: &mut Ui<'_>, icon: I, label: &str) -> bool {
+    ui.button(label)
+        .icon(icon)
+        .icon_only()
+        .ghost()
+        .tooltip(label)
+        .clicked()
+}
+
+#[derive(Default)]
+struct Form {
+    name: String,
+    plan: String,
+    lore: String,
+    paths: Vec<PathBuf>,
+    workspace: Option<PathBuf>,
+    version: usize,
+    preview: Value,
+    clients: Vec<(String, String)>,
+    profiles: Vec<forge_studio::api::Profile>,
+    api: agents::ApiEditor,
+    secondary: String,
+    secondary_model: String,
+    parallel: bool,
+    writer: String,
+    reviewer: String,
+    writer_model: String,
+    review_model: String,
+    role: String,
+    client: String,
+    status: String,
+    proposal: Option<u64>,
+}
+#[derive(Default)]
+struct Editor {
+    title: String,
+    outline: String,
+    body: String,
+    count: usize,
+    dirty: Option<Instant>,
+    failed: bool,
+    generation: u64,
+    locate: Option<String>,
+}
+enum Event {
+    Progress(Value),
+    Client(Result<Value>),
+    Cloud(Result<Value>),
+}
+pub struct Studio {
+    root: PathBuf,
+    registry: forge_studio::api::Registry,
+    state: Value,
+    edit: Editor,
+    tabs: Vec<u64>,
+    filter: String,
+    reveal_chapter: bool,
+    focus: bool,
+    expanded: bool,
+    proposals: bool,
+    left: f32,
+    right: f32,
+    font: u32,
+    cover: Bitmap,
+    logo: Bitmap,
+    panel: &'static str,
+    form: Form,
+    docs: Documents,
+    materials: materials::Library,
+    error: String,
+    notice: String,
+    tx: mpsc::Sender<Event>,
+    rx: mpsc::Receiver<Event>,
+    remote: mpsc::Sender<Value>,
+    worker: Option<jobs::Cancel>,
+    progress: String,
+    busy: bool,
+    last_poll: Instant,
+}
+impl Studio {
+    pub fn new(root: PathBuf) -> Result<Self> {
+        let state = desktop::handle(&root, &json!({"op":"load"}))?;
+        let (tx, rx) = mpsc::channel();
+        let (remote, requests) = mpsc::channel();
+        let cfg = forge_studio::system::config()?.join("documents.json");
+        let mut cloud = cloud::Cloud::new(root.clone(), cfg);
+        let updates = tx.clone();
+        thread::spawn(move || {
+            for req in requests {
+                if updates.send(Event::Cloud(cloud.run(req))).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut app = Self {
+            registry: forge_studio::api::Registry::user()?,
+            root,
+            state: Value::Null,
+            edit: Editor::default(),
+            tabs: vec![],
+            filter: String::new(),
+            reveal_chapter: true,
+            focus: false,
+            expanded: true,
+            proposals: false,
+            left: 245.,
+            right: 324.,
+            font: 18,
+            cover: Bitmap::from_png(include_bytes!("../../assets/cover.png")).unwrap(),
+            logo: Bitmap::from_png(include_bytes!("../../assets/icon.png")).unwrap(),
+            panel: "",
+            form: Form::default(),
+            docs: Documents::default(),
+            materials: Default::default(),
+            error: String::new(),
+            notice: String::new(),
+            tx,
+            rx,
+            remote,
+            worker: None,
+            progress: String::new(),
+            busy: false,
+            last_poll: Instant::now(),
+        };
+        app.receive(state);
+        Ok(app)
+    }
+    fn receive(&mut self, state: Value) {
+        let n = num(&state["chapter"]);
+        let book = state["book"] != self.state["book"];
+        let changed = book || state["chapter"] != self.state["chapter"];
+        if book {
+            self.tabs.clear();
+            self.filter.clear();
+        }
+        if changed {
+            self.reveal_chapter = true;
+            self.proposals = !list(&state["candidates"]).is_empty();
+        }
+        if !self.tabs.contains(&n) {
+            self.tabs.push(n);
+        }
+        let d = &state["draft"];
+        if changed || self.state["draft"] != *d || self.edit.dirty.is_some() {
+            self.edit = Editor {
+                generation: self.edit.generation + 1,
+                title: s(&d["title"]).into(),
+                outline: s(&d["outline"]).into(),
+                body: s(&d["body"]).into(),
+                count: count(s(&d["body"])),
+                ..Default::default()
+            };
+        }
+        self.state = state;
+    }
+    fn scoped(&self, mut a: Value) -> Value {
+        for k in ["book", "chapter", "epoch"] {
+            if a[k].is_null() {
+                a[k] = self.state[k].clone();
+            }
+        }
+        a
+    }
+    fn request(&self, a: Value) -> Result<Value> {
+        desktop::handle(&self.root, &self.scoped(a))
+    }
+    fn change(&mut self, a: Value) -> Result<()> {
+        let state = self.request(a)?;
+        self.receive(state);
+        self.panel = "";
+        Ok(())
+    }
+    fn save(&mut self) -> Result<()> {
+        if self.edit.dirty.is_none() {
+            return Ok(());
+        }
+        let e = &self.edit;
+        let r =
+            self.request(json!({"op":"save","title":e.title,"body":e.body,"outline":e.outline}));
+        match r {
+            Ok(v) => {
+                self.state = v;
+                self.edit.dirty = None;
+                self.edit.failed = false;
+                Ok(())
+            }
+            Err(err) => {
+                self.edit.failed = true;
+                if err.to_string().contains("书稿已变化") {
+                    self.panel = "编辑冲突";
+                }
+                Err(err)
+            }
+        }
+    }
+    fn select_chapter(&mut self, n: u64) -> Result<()> {
+        self.save()?;
+        self.change(json!({"op":"load","chapter":n}))
+    }
+    fn show(&mut self, panel: &'static str) -> Result<()> {
+        self.save()?;
+        self.form = Form::default();
+        self.error.clear();
+        self.panel = panel;
+        let f = &mut self.form;
+        match panel {
+            "作品资料" => self.materials = Default::default(),
+            "故事设定" => {
+                f.name = s(&self.state["name"]).into();
+                f.plan = s(&self.state["plan"]).into();
+                f.lore = s(&self.state["lore"]).into();
+            }
+            "版本记录" => {
+                let i = list(&self.state["versions"]).len() - 1;
+                self.preview(i)?;
+            }
+            "云文档" => {
+                self.docs = Documents::new();
+                self.cloud(json!({"action":"services"}))?;
+            }
+            "本地 Agent" | "MCP 接入" => {
+                let a = local::options(&self.root);
+                f.clients = list(&a["names"])
+                    .iter()
+                    .map(s)
+                    .filter(|v| {
+                        panel != "MCP 接入"
+                            || matches!(*v, "codex" | "claude" | "codebuddy" | "gemini")
+                    })
+                    .map(|v| (v.into(), local::label(v).into()))
+                    .collect();
+                if panel == "本地 Agent" {
+                    match self.registry.list() {
+                        Ok(profiles) => f.profiles = profiles,
+                        Err(e) => self.error = e.to_string(),
+                    }
+                    f.update_choices();
+                }
+                let pick = |role: &str| {
+                    let old = s(&a["saved"][role]["cli"]);
+                    if panel == "本地 Agent" && old.starts_with("api:") {
+                        return old.to_owned();
+                    }
+                    f.clients
+                        .iter()
+                        .find(|(v, _)| v == old)
+                        .or(f.clients.first())
+                        .map(|a| a.0.clone())
+                        .unwrap_or_default()
+                };
+                f.writer = pick("writer");
+                f.reviewer = pick("reviewer");
+                if a["saved"]["writer"]["cli"] == f.writer {
+                    f.writer_model = s(&a["saved"]["writer"]["model"]).into();
+                }
+                if a["saved"]["reviewer"]["cli"] == f.reviewer {
+                    f.review_model = s(&a["saved"]["reviewer"]["model"]).into();
+                } else if a["saved"]["reviewer"].is_null() && f.clients.iter().any(|c| c.0 == "dsh")
+                {
+                    f.reviewer = "dsh".into();
+                    f.review_model = "deepseek-flash".into();
+                }
+                if panel == "本地 Agent" {
+                    f.parallel = a["saved"]["secondary"].is_object();
+                    f.secondary = pick("secondary");
+                    if a["saved"]["secondary"]["cli"] == f.secondary {
+                        f.secondary_model = s(&a["saved"]["secondary"]["model"]).into();
+                    }
+                    if !f.parallel {
+                        f.secondary = f
+                            .clients
+                            .iter()
+                            .find(|v| v.0 != f.reviewer)
+                            .map(|c| c.0.clone())
+                            .unwrap_or_else(|| f.reviewer.clone());
+                    }
+                    f.update_choices();
+                }
+                f.client = f.clients.first().map(|a| a.0.clone()).unwrap_or_default();
+                f.role = "reader".into();
+                if panel == "MCP 接入" && !f.client.is_empty() {
+                    self.client("status");
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    fn tick(&mut self, ui: &mut Ui<'_>) -> Result<()> {
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                Event::Progress(v) => {
+                    self.progress = format!("{} {}", s(&v["label"]), s(&v["line"]));
+                    if v["done"] == true {
+                        self.worker = None;
+                        if v["success"] == true {
+                            self.notice = self.progress.clone();
+                        } else {
+                            self.error = self.progress.clone();
+                        }
+                        self.last_poll = Instant::now() - Duration::from_secs(4);
+                    }
+                }
+                Event::Client(r) => {
+                    self.busy = false;
+                    self.form.status = s(&r?["status"]).into();
+                }
+                Event::Cloud(r) => {
+                    self.busy = false;
+                    self.cloud_reply(r?)?;
+                }
+            }
+        }
+        if self.panel.is_empty() {
+            if ui.shortcut_pressed(Shortcut::command('s')) {
+                self.save()?;
+                self.notice = "已保存到本地".into();
+            }
+            if self
+                .edit
+                .dirty
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(1600))
+                && !self.edit.failed
+            {
+                self.save()?;
+            }
+            if self.last_poll.elapsed() >= Duration::from_secs(3) && self.edit.dirty.is_none() {
+                self.last_poll = Instant::now();
+                let poll = self.request(json!({"op":"poll"}))?;
+                if poll["serial"] != self.state["serial"]
+                    || poll["workspace"] != self.state["workspace"]
+                {
+                    let old = list(&self.state["candidates"]).len();
+                    self.change(json!({"op":"load"}))?;
+                    if list(&self.state["candidates"]).len() > old {
+                        self.proposals = true;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn handle(&mut self, r: Result<()>) {
+        if let Err(e) = r {
+            self.error = format!("{e:#}");
+        }
+    }
+}
+impl App for Studio {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let r = self.tick(ui);
+        self.handle(r);
+        ui.column()
+            .fill()
+            .gap(0)
+            .bg(Color::hex(0xfffefa))
+            .children(|ui| {
+                if !self.focus {
+                    let r = self.toolbar(ui);
+                    self.handle(r);
+                    ui.separator();
+                }
+                if self.focus {
+                    self.editor(ui);
+                } else {
+                    let (mut l, mut r) = (self.left, self.right);
+                    ui.resizable(&mut l)
+                        .min(205)
+                        .max(340)
+                        .min_rest(760)
+                        .first(|ui| self.library(ui))
+                        .second(|ui| {
+                            ui.resizable(&mut r)
+                                .size_second()
+                                .min(282)
+                                .max(470)
+                                .min_rest(420)
+                                .first(|ui| self.editor(ui))
+                                .second(|ui| self.reports(ui));
+                        });
+                    (self.left, self.right) = (l, r);
+                }
+            });
+        if !self.panel.is_empty() {
+            if !ui.is_dialog_open("panel") {
+                ui.open_dialog("panel");
+            }
+            let name = self.panel;
+            ui.sheet("panel")
+                .title(name)
+                .size(if matches!(name, "云文档" | "作品资料") {
+                    720
+                } else {
+                    600
+                })
+                .children(|ui| {
+                    ui.row().w_fill().children(|ui| {
+                        ui.spacer();
+                        if ui
+                            .button("关闭面板")
+                            .ghost()
+                            .small()
+                            .icon(I::Close)
+                            .disabled(self.busy)
+                            .clicked()
+                        {
+                            self.close_sheet();
+                        }
+                    });
+                    ui.key(name, |ui| {
+                        let r = self.dialog(ui);
+                        self.handle(r);
+                        if !self.error.is_empty() {
+                            ui.text(&self.error)
+                                .w_fill()
+                                .text_color(Color::hex(0xb34426));
+                        }
+                    });
+                });
+            if ui.dialog_dismissed("panel") && !self.busy {
+                self.close_sheet();
+            }
+        }
+        if self.panel.is_empty() {
+            if ui.is_dialog_open("panel") {
+                ui.close_dialog("panel");
+            }
+            self.docs = Documents::default();
+            self.form.api = agents::ApiEditor::default();
+            if !self.error.is_empty() {
+                ui.toast(std::mem::take(&mut self.error)).danger();
+            }
+        }
+        if !self.notice.is_empty() {
+            ui.toast(std::mem::take(&mut self.notice)).success();
+        }
+        ui.request_repaint_after(Duration::from_millis(
+            if self.worker.is_some() || self.busy {
+                120
+            } else if self.edit.dirty.is_some() {
+                400
+            } else {
+                3000
+            },
+        ));
+    }
+    fn close_requested(&mut self, _: Window) -> bool {
+        if self.panel == "作品资料" && self.materials.dirty() {
+            self.materials.discard = true;
+            return false;
+        }
+        if self.busy || self.worker.is_some() {
+            self.error = "请等待后台任务完成，或先停止 Agent".into();
+            return false;
+        }
+        if let Err(e) = self.save() {
+            self.error = e.to_string();
+            return false;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use cpui_test::{Harness, Role, Setup};
+    fn editor() -> Result<(tempfile::TempDir, Harness<Studio>)> {
+        let dir = tempfile::tempdir()?;
+        let mut app = Studio::new(dir.path().into())?;
+        app.registry.path = dir.path().join("config/agents.json");
+        let ui = Harness::with(
+            Setup::new()
+                .size(1320, 835)
+                .theme(crate::theme())
+                .fonts(cpui::FontSet::default()),
+            app,
+        );
+        Ok((dir, ui))
+    }
+    #[test]
+    fn tab_switch_resize_and_long_chapter_input() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        ui.resize(1050, 680);
+        for n in [1, 2, 3, 4, 5] {
+            let title = s(&ui.app.state["toc"][n - 1]["title"]);
+            ui.click(Role::Link, &format!("{n:02}    {title}"));
+            ui.frame();
+            assert_eq!(num(&ui.app.state["chapter"]), n as u64);
+        }
+        assert_eq!(ui.app.tabs.len(), 5);
+        ui.click(Role::Button, "定位原文");
+        ui.frame();
+        let long = "晚霞散去，桥上的灯一盏盏亮起来。\n".repeat(6000);
+        let start = Instant::now();
+        ui.type_text(&long);
+        ui.frame();
+        eprintln!("CPUI paste + frame {:?}", start.elapsed());
+        assert!(ui.app.edit.body.contains(&long));
+        let start = Instant::now();
+        ui.type_text("远处传来汽笛声。");
+        eprintln!("CPUI edit {:?}", start.elapsed());
+        assert!(ui.app.edit.body.contains("远处传来汽笛声。"));
+        Ok(())
+    }
+    #[test]
+    fn presets_only_change_the_reviewer_and_can_be_saved_without_inference() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        ui.click(Role::Button, "本地 Agent");
+        ui.app.form.clients = local::CLIENTS
+            .iter()
+            .map(|(key, label)| (key.to_string(), label.to_string()))
+            .collect();
+        ui.app.form.writer = "codex".into();
+        ui.app.form.writer_model = "writer".into();
+        ui.frame();
+        ui.click(Role::Button, "DSH · Flash");
+        ui.frame();
+        assert_eq!(ui.app.form.review_model, "deepseek-flash");
+        ui.click(Role::Button, "Gemini · Flash");
+        ui.frame();
+        assert_eq!(ui.app.form.reviewer, "gemini");
+        assert_eq!(ui.app.form.review_model, "flash");
+        assert!(ui.find(Role::Button, "登录 Gemini CLI").is_some());
+        ui.click(Role::Button, "WorkBuddy · 快速模型");
+        ui.frame();
+        assert_eq!(ui.app.form.review_model, "fast-model");
+        assert_eq!(ui.app.form.writer_model, "writer");
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            ui.assert_snapshot("agents");
+        }
+        ui.click(Role::Button, "保存分工");
+        ui.frame();
+        assert_eq!(
+            local::options(&ui.app.root)["saved"]["reviewer"]["cli"],
+            "codebuddy"
+        );
+        assert!(ui.app.worker.is_none());
+        ui.app.form.review_model = "--invalid".into();
+        ui.frame();
+        ui.click(Role::Button, "测试校验员");
+        ui.frame();
+        assert!(!ui.app.error.is_empty());
+        assert!(ui.app.worker.is_none());
+        Ok(())
+    }
+    #[test]
+    fn material_sheet_persists_and_guards_unsaved_edits() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        ui.resize(1050, 680);
+        ui.click(Role::Button, "作品资料");
+        ui.frame();
+        ui.click(Role::Button, "新建文档");
+        ui.frame();
+        ui.click(Role::TextInput, "文档标题");
+        ui.type_text("沈砚");
+        ui.click(Role::MultilineTextInput, "资料正文");
+        ui.type_text("修钟师，随身携带一块铜怀表。");
+        ui.key(cpui::Key::Escape);
+        ui.frame();
+        ui.frame();
+        ui.click(Role::Button, "继续编辑");
+        ui.frame();
+        ui.click(Role::Button, "保存文档");
+        ui.frame();
+        assert_eq!(ui.app.state["materials"][0]["title"], "沈砚");
+        ui.click(Role::Button, "沈砚");
+        ui.frame();
+        let v = ui.app.request(json!({"op":"material","id":1}))?;
+        assert_eq!(v["body"], "修钟师，随身携带一块铜怀表。");
+        Ok(())
+    }
+    #[test]
+    fn workspace_is_accessible_at_minimum_size() -> Result<()> {
+        let (dir, mut ui) = editor()?;
+        ui.resize(1050, 680);
+        ui.click(Role::Button, "工作区");
+        ui.frame();
+        assert_eq!(ui.app.panel, "工作区");
+        assert!(ui.find(Role::Button, "选择其他文件夹").is_some());
+        assert!(ui.find(Role::Button, "导出快照到当前工作区").is_some());
+        ui.app.form.workspace = Some(dir.path().join("示例"));
+        ui.frame();
+        assert!(ui.find(Role::Button, "绑定并允许 Agent 使用").is_some());
+        ui.key(cpui::Key::Escape);
+        ui.frame();
+        ui.click(Role::Button, "我的书库");
+        ui.frame();
+        ui.click(Role::Button, "新建作品");
+        ui.frame();
+        assert!(ui.find(Role::Button, "选择工作区").is_some());
+        Ok(())
+    }
+    #[test]
+    fn workspace_cloud_folder_gates_sync() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        let (sender, requests) = mpsc::channel();
+        ui.app.remote = sender;
+        ui.resize(1050, 680);
+        ui.click(Role::Button, "工作区");
+        ui.frame();
+        ui.click(Role::Button, "设置云端文件夹");
+        ui.frame();
+        assert_eq!(requests.try_recv()?["action"], "services");
+        let services = json!({"services":[{"name":"tx","provider":"tencent"}]});
+        ui.app.busy = false;
+        ui.app.cloud_reply(services.clone())?;
+        ui.frame();
+        assert!(ui.find(Role::Button, "对照本地与云端").is_none());
+        ui.click(Role::Button, "从腾讯文档首页选择");
+        assert_eq!(requests.try_recv()?["action"], "list-folders");
+        ui.app.busy = false;
+        ui.app
+            .cloud_reply(json!({"folders":[{"title":"项目","id":"F1"}]}))?;
+        ui.frame();
+        ui.click(Role::Button, "项目   ·   F1");
+        ui.frame();
+        ui.click(Role::Button, "验证并绑定");
+        let bind = requests.try_recv()?;
+        assert_eq!(bind["folderId"], "F1");
+        assert_eq!(bind["book"], 1);
+        ui.app.busy = false;
+        ui.app.state["cloudFolder"] = json!({"server":"tx","provider":"tencent","title":"项目","id":"F1","binding":"instance"});
+        ui.app.cloud(json!({"action":"services"}))?;
+        requests.try_recv()?;
+        ui.app.busy = false;
+        ui.app.cloud_reply(services)?;
+        ui.frame();
+        assert!(ui.find(Role::Button, "查看项目文档").is_some());
+        ui.click(Role::Button, "解除文件夹绑定");
+        ui.frame();
+        ui.click(Role::Button, "确认解除绑定");
+        let remove = requests.try_recv()?;
+        assert_eq!(remove["action"], "unbind-folder");
+        assert_eq!(remove["binding"], "instance");
+        Ok(())
+    }
+    #[test]
+    fn sheets_can_be_dismissed() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        for name in [
+            "本地 Agent",
+            "故事设定",
+            "版本记录",
+            "我的书库",
+            "投稿",
+            "新章",
+        ] {
+            ui.click(Role::Button, name);
+            ui.frame();
+            assert!(!ui.app.panel.is_empty());
+            ui.key(cpui::Key::Escape);
+            ui.frame();
+            assert_eq!(ui.app.panel, "", "{name}");
+        }
+        Ok(())
+    }
+    #[test]
+    fn locate_ime_undo_redo_save() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            ui.assert_snapshot("workbench");
+        }
+        let initial = ui.app.edit.body.clone();
+        ui.click(Role::Button, "定位原文");
+        ui.frame();
+        ui.compose("san");
+        assert_eq!(ui.app.edit.body, initial);
+        ui.type_text("三点十七分");
+        let edited = initial.replace("四点十七分", "三点十七分");
+        assert_eq!(ui.app.edit.body, edited);
+        ui.shortcut(Shortcut::command('s'));
+        assert_eq!(ui.app.state["draft"]["body"], edited);
+        ui.shortcut(Shortcut::command('z'));
+        assert_eq!(ui.app.edit.body, initial);
+        ui.shortcut(Shortcut::command('z').shift());
+        assert_eq!(ui.app.edit.body, edited);
+        ui.click(Role::Button, "专注写作");
+        ui.frame();
+        assert!(ui.app.focus);
+        ui.click(Role::Button, "退出专注");
+        ui.frame();
+        assert!(!ui.app.focus);
+        Ok(())
+    }
+}
