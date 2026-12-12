@@ -1,7 +1,7 @@
 #![cfg(all(unix, feature = "pipeline"))]
 
 use anyhow::Result;
-use forge_studio::{desktop::handle, store::Store};
+use forge_studio::{desktop::handle, local::CLIENTS, store::Store};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -96,7 +96,7 @@ case "$input" in
     esac ;;
 esac
 "#;
-    for cli in ["codex", "claude", "ollama", "gemini", "codebuddy", "dsh"] {
+    for &(cli, _) in CLIENTS {
         let path = bin.join(cli);
         fs::write(&path, shim)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
@@ -130,6 +130,14 @@ esac
     }
     let calls = fs::read_to_string(&log)?;
     assert_eq!(calls.lines().count(), 8);
+    for &(cli, _) in CLIENTS {
+        assert!(
+            calls
+                .lines()
+                .any(|line| line == format!("{cli}|{}", wd.display())),
+            "未验证 {cli} 的工作目录"
+        );
+    }
     assert!(
         calls
             .lines()

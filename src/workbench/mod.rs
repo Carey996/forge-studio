@@ -643,6 +643,43 @@ mod ui_tests {
         Ok(())
     }
     #[test]
+    fn unavailable_workspace_blocks_both_terminal_logins() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        ui.click(Role::Button, "本地 Agent");
+        ui.app.form.clients = local::CLIENTS
+            .iter()
+            .map(|(id, label)| (id.to_string(), label.to_string()))
+            .collect();
+        ui.app.form.reviewer = "codebuddy".into();
+        ui.app.form.writer = "gemini".into();
+        ui.frame();
+        let logins = ["登录 WorkBuddy Code", "登录 Gemini CLI"];
+        for name in logins {
+            assert!(ui.find(Role::Button, name).is_some(), "{name}");
+        }
+        // A second window may have changed the binding after the panel opened.
+        ui.app.state["workspace"]["path"] = json!("stale");
+        for name in logins {
+            ui.click(Role::Button, name);
+            ui.frame();
+            assert!(
+                ui.app.error.contains("工作区已变化"),
+                "{name} {}",
+                ui.app.error
+            );
+            ui.app.error.clear();
+        }
+        ui.app.state["workspace"]["error"] = json!("目录已移走");
+        ui.frame();
+        for name in logins {
+            assert!(
+                ui.find(Role::Button, name).is_none(),
+                "{name} 仍可在工作区失效时启动"
+            );
+        }
+        Ok(())
+    }
+    #[test]
     fn workspace_cloud_folder_gates_sync() -> Result<()> {
         let (_dir, mut ui) = editor()?;
         let (sender, requests) = mpsc::channel();

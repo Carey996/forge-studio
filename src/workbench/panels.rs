@@ -215,6 +215,16 @@ impl Studio {
         }
         Ok(())
     }
+    fn login(&self, cli: &str) -> Result<()> {
+        let current = self.request(json!({
+            "op":"workspace_open",
+            "previous":self.state["workspace"]["path"]
+        }))?;
+        let workspace = current["exported"].as_str().context("作品工作区不可用")?;
+        let path =
+            local::executable(cli).with_context(|| format!("找不到 {}", local::label(cli)))?;
+        forge_studio::system::terminal(&path, std::path::Path::new(workspace))
+    }
     fn agents(&mut self, ui: &mut Ui<'_>) -> Result<()> {
         let f = &mut self.form;
         let manage = ui.row().w_fill().items_center().gap(8).children(|ui| {
@@ -340,16 +350,16 @@ impl Studio {
         if f.reviewer == "gemini" || f.writer == "gemini" || f.parallel && f.secondary == "gemini" {
             info(
                 ui,
-                "首次使用请在终端完成 Gemini CLI 授权。建议用 flash 校验、pro 写稿，留空沿用 CLI 默认模型。可用模型和额度取决于账号。",
+                "登录时将在本书工作区打开 Gemini CLI。建议用 flash 校验、pro 写稿，留空沿用 CLI 默认模型。可用模型和额度取决于账号。",
             );
-            if ui
-                .button("登录 Gemini CLI")
-                .outline()
-                .icon(I::ExternalLink)
-                .clicked()
+            if workspace["error"].is_null()
+                && ui
+                    .button("登录 Gemini CLI")
+                    .outline()
+                    .icon(I::ExternalLink)
+                    .clicked()
             {
-                let path = local::executable("gemini").context("找不到 Gemini CLI")?;
-                forge_studio::system::terminal(&path)?;
+                return self.login("gemini");
             }
         }
         if f.reviewer == "codebuddy"
@@ -358,16 +368,16 @@ impl Studio {
         {
             info(
                 ui,
-                "腾讯国内个人版同账号共享积分。首次使用可打开终端，在 WorkBuddy Code 中输入 /login 登录同一账号。",
+                "腾讯国内个人版同账号共享积分。登录时将在本书工作区打开 WorkBuddy Code，可输入 /login 登录同一账号。",
             );
-            if ui
-                .button("登录 WorkBuddy Code")
-                .icon(I::ExternalLink)
-                .outline()
-                .clicked()
+            if workspace["error"].is_null()
+                && ui
+                    .button("登录 WorkBuddy Code")
+                    .icon(I::ExternalLink)
+                    .outline()
+                    .clicked()
             {
-                let path = local::executable("codebuddy").context("找不到 WorkBuddy Code CLI")?;
-                forge_studio::system::terminal(&path)?;
+                return self.login("codebuddy");
             }
         }
         ui.separator();
