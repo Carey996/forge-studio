@@ -175,6 +175,10 @@ impl Registry {
                 .or_else(|| crate::system::home().map(PathBuf::into_os_string))
                 .context("无法定位 Claude Code 配置")?;
             let path = PathBuf::from(home).join(".claude.json");
+            ensure!(
+                path.is_absolute() && !path.is_symlink(),
+                "Claude Code 配置须为绝对路径且不能是符号链接"
+            );
             if !path.try_exists()? {
                 return Ok(None);
             }

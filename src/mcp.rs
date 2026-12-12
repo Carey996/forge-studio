@@ -80,6 +80,10 @@ impl Server {
             let ty = schema["properties"][k]["type"]
                 .as_str()
                 .context("未知参数")?;
+            // Required fields are checked below, including explicit nulls.
+            if v.is_null() {
+                continue;
+            }
             match ty {
                 "integer" => ensure!(v.as_u64().is_some_and(|i| i > 0), "{} 应为正整数", k),
                 "string" => ensure!(

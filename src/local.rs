@@ -34,7 +34,7 @@ pub fn client_command(path: impl AsRef<std::path::Path>) -> Command {
         PathBuf::from("/usr/local/bin"),
     ];
     if let Some(value) = env::var_os("PATH") {
-        paths.extend(env::split_paths(&value).filter(|d| d.is_absolute()));
+        paths.splice(..0, env::split_paths(&value).filter(|d| d.is_absolute()));
     }
     if let Ok(value) = env::join_paths(paths) {
         cmd.env("PATH", value);
@@ -66,7 +66,7 @@ pub fn executable(cli: &str) -> Option<PathBuf> {
         "/Applications/Codex.app/Contents/Resources".into(),
     ];
     if let Some(path) = env::var_os("PATH") {
-        dirs.extend(env::split_paths(&path));
+        dirs.splice(..0, env::split_paths(&path));
     }
     #[cfg(unix)]
     match cli {

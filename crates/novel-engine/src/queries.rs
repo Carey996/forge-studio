@@ -227,6 +227,16 @@ impl NovelEngine<'_> {
         let s = self.repo;
         let mut hits = vec![];
         for (i, c) in b.chapters.iter().enumerate() {
+            if c.head().title.contains(q) {
+                hits.push(Hit::Chapter {
+                    chapter: i + 1,
+                    section: "标题",
+                    snippet: c.head().title.clone(),
+                });
+                if hits.len() >= 50 {
+                    break;
+                }
+            }
             for (section, key) in [("正文", &c.head().body), ("细纲", &c.head().outline)] {
                 let text = s.text(id, key)?;
                 if let Some(pos) = text.find(q) {

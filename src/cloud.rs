@@ -49,7 +49,7 @@ impl Adapter {
             PathBuf::from("/usr/local/bin"),
         ];
         if let Some(paths) = env::var_os("PATH") {
-            dirs.extend(env::split_paths(&paths));
+            dirs.splice(..0, env::split_paths(&paths));
         }
         let node = dirs
             .iter()

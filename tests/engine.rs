@@ -94,3 +94,88 @@ fn direct_context_matches_mcp_after_desktop_edit() -> Result<()> {
     assert!(!direct.to_string().contains("私有参考文字"));
     Ok(())
 }
+
+#[test]
+fn batch_reviews_commit_once_or_not_at_all() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let repo = Store::open(root.path())?;
+    let engine = NovelEngine::new(
+        &repo,
+        Actor::Agent {
+            role: Role::Reviewer,
+            scope: Some(1),
+        },
+    );
+    let old = repo.read(1)?;
+    let batch = |summary: String| Command::Reviews {
+        target: ReviewTarget::Outline,
+        reports: vec![
+            (
+                "甲".into(),
+                Review {
+                    summary: "a".repeat(8000),
+                    issues: vec![],
+                },
+            ),
+            (
+                "乙".into(),
+                Review {
+                    summary,
+                    issues: vec![],
+                },
+            ),
+        ],
+    };
+    assert!(engine.execute(1, 5, 1, batch(String::new())).is_err());
+    assert_eq!(repo.read(1)?.serial, old.serial);
+    engine.execute(1, 5, 1, batch("b".repeat(8000)))?;
+    let new = repo.read(1)?;
+    assert_eq!(new.serial, old.serial + 1);
+    assert_eq!(new.chapter(5)?.pre.len(), old.chapter(5)?.pre.len() + 2);
+    Ok(())
+}
+
+#[test]
+fn optional_null_keeps_required_and_unknown_checks() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let server = Server {
+        root: root.path().into(),
+        role: Role::Writer,
+        scope: Some(1),
+    };
+    let mut args = json!({"book":1,"chapter":5});
+    let expected = server.call("context", &args)?;
+    args["proposal"] = json!(null);
+    assert_eq!(server.call("context", &args)?, expected);
+    assert!(
+        server
+            .call("context", &json!({"book":1,"chapter":null}))
+            .is_err()
+    );
+    args["unknown"] = json!(null);
+    assert!(server.call("context", &args).is_err());
+    Ok(())
+}
+
+#[test]
+fn unchanged_save_preserves_serial_and_title_is_searchable() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let repo = Store::open(root.path())?;
+    let engine = NovelEngine::new(&repo, Actor::Author);
+    let initial = repo.read(1)?;
+    let v = initial.chapter(1)?.head();
+    engine.execute(
+        1,
+        1,
+        initial.epoch,
+        Command::Save {
+            title: &v.title,
+            outline: &repo.text(1, &v.outline)?,
+            body: &repo.text(1, &v.body)?,
+        },
+    )?;
+    assert_eq!(repo.read(1)?.serial, initial.serial);
+    let hits = serde_json::to_value(engine.search(1, &v.title)?)?;
+    assert_eq!(hits["matches"][0]["section"], "标题");
+    Ok(())
+}

@@ -24,20 +24,20 @@ impl NovelEngine<'_> {
             }
             let text = self.repo.text(id, &c.head().body)?;
             let mut winner = (0, String::new());
-            for line in text.lines() {
-                let mut chars = line.chars();
-                loop {
-                    let excerpt: String = chars.by_ref().take(300).collect();
-                    if excerpt.is_empty() {
-                        break;
-                    }
-                    let terms = pairs(&excerpt);
-                    let score =
-                        terms.intersection(&keys).count() * 4 + terms.intersection(&body).count();
-                    if score > winner.0 {
-                        winner = (score, excerpt);
-                    }
+            // Keep adjacent dialogue together and overlap 60 characters across boundaries.
+            let mut chars = text.chars();
+            loop {
+                let excerpt: String = chars.clone().take(300).collect();
+                let terms = pairs(&excerpt);
+                let score =
+                    terms.intersection(&keys).count() * 4 + terms.intersection(&body).count();
+                if score > winner.0 {
+                    winner = (score, excerpt);
                 }
+                if chars.clone().nth(300).is_none() {
+                    break;
+                }
+                chars.nth(239);
             }
             if winner.0 >= 4 {
                 best.push((winner.0, chapter, winner.1));

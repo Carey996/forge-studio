@@ -24,7 +24,22 @@ fn filename(text: &str) -> String {
             }
         })
         .collect();
-    clean.trim().to_owned()
+    let name = clean.trim();
+    if name.is_empty() || name.chars().all(|c| c == '_' || c.is_whitespace()) {
+        return "未命名".into();
+    }
+    let upper = name.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            matches!(
+                upper.strip_prefix(prefix),
+                Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+            )
+        })
+    {
+        return format!("_{name}");
+    }
+    name.to_owned()
 }
 pub fn packet(submission: novel_engine::Submission, platform: &str) -> Result<Value> {
     let mut packet = serde_json::to_value(submission)?;

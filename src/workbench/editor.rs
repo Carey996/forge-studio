@@ -278,6 +278,7 @@ impl Studio {
                                     .small()
                                     .icon(I::Close)
                                     .icon_only()
+                                    .tooltip("关闭")
                                     .ghost()
                                     .clicked()
                             {

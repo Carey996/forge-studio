@@ -49,6 +49,7 @@ async function run(fill) {
       active: true,
       currentWindow: true,
     });
+    if (!tab?.url) throw Error("请打开匹配的作者后台");
     const url = new URL(tab.url);
     if (
       url.origin !==

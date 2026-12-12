@@ -35,6 +35,10 @@ pub enum Command<'a> {
         agent: &'a str,
         body: &'a str,
     },
+    Reviews {
+        target: ReviewTarget,
+        reports: Vec<(String, Review)>,
+    },
     Review {
         agent: &'a str,
         target: ReviewTarget,
@@ -112,7 +116,7 @@ impl NovelEngine<'_> {
         self.check_scope(id)?;
         let required = match &command {
             Command::Propose { .. } => Some(Role::Writer),
-            Command::Review { .. } => Some(Role::Reviewer),
+            Command::Review { .. } | Command::Reviews { .. } => Some(Role::Reviewer),
             _ => None,
         };
         let actual = match self.actor {
@@ -127,6 +131,7 @@ impl NovelEngine<'_> {
         b.chapter(n)?;
         let at = s.now();
         let mut proposal = None;
+        let saving = matches!(command, Command::Save { .. });
         match command {
             Command::Save {
                 title,
@@ -143,6 +148,20 @@ impl NovelEngine<'_> {
             Command::Propose { agent, body } => {
                 proposal =
                     Some(b.propose(n, agent_name(agent)?, body, at, |text| s.put(id, text))?);
+            }
+            Command::Reviews { target, reports } => {
+                ensure!(!reports.is_empty(), "缺少校验报告");
+                for (agent, review) in reports {
+                    b.review(
+                        n,
+                        target,
+                        Record {
+                            agent: agent_name(&agent)?,
+                            date: at,
+                            review,
+                        },
+                    )?;
+                }
             }
             Command::Review {
                 agent,
@@ -181,7 +200,9 @@ impl NovelEngine<'_> {
                 }
             }
         }
-        s.commit(id, &mut b)?;
+        if !saving || b.epoch != epoch {
+            s.commit(id, &mut b)?;
+        }
         Ok((
             Change {
                 chapter: n,

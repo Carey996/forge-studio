@@ -143,11 +143,31 @@ fn review(model: &Model, client: &Client, data: &Value, post: bool) -> Result<Re
         "预检 current.outline 细纲和设定、前后章是否存在冲突，本章旧文可重写。"
     };
     let text = model.run(client, &format!("{task}{FORMAT}"), data)?;
-    let raw = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(&text);
+    parse_review(&text)
+}
+
+fn parse_review(text: &str) -> Result<Review> {
+    let text = text.trim();
+    let raw = if text.starts_with(['{', '[']) {
+        text
+    } else if let Some((prefix, fenced)) = text.split_once("```") {
+        let (body, tail) = fenced.rsplit_once("```").context("校验代码块未闭合")?;
+        ensure!(
+            !prefix.contains('{') && !tail.contains('{'),
+            "校验结果不明确"
+        );
+        let body = body.trim();
+        body.get(..4)
+            .filter(|tag| tag.eq_ignore_ascii_case("json"))
+            .map_or(body, |_| &body[4..])
+    } else {
+        let start = text.find('{').context("未找到校验 JSON")?;
+        let end = text
+            .rfind('}')
+            .filter(|end| *end > start)
+            .context("校验 JSON 不完整")?;
+        &text[start..=end]
+    };
     let r: Review = serde_json::from_str(raw.trim()).context("校验模型未按约定返回 JSON")?;
     r.validate()?;
     Ok(r)
@@ -179,16 +199,16 @@ impl Reviewers {
             label,
         })
     }
-    fn run(&self, client: &Client, data: &Value, post: bool) -> Result<Review> {
+    fn run(&self, client: &Client, data: &Value, post: bool) -> Result<Vec<(String, Review)>> {
         let check = |model: &Model| {
             review(model, client, data, post).with_context(|| format!("{} 校验失败", model.label))
         };
         let Some(second) = &self.secondary else {
-            return check(&self.primary);
+            return Ok(vec![(self.primary.label.clone(), check(&self.primary)?)]);
         };
         // Publish the two verdicts in a single engine commit. If one fails we must
         // not leave an apparently approved candidate with only half its review.
-        let (mut a, mut b) = std::thread::scope(|scope| -> Result<_> {
+        let (a, b) = std::thread::scope(|scope| -> Result<_> {
             let other = scope.spawn(|| check(second));
             let first = check(&self.primary);
             let second = other
@@ -196,18 +216,10 @@ impl Reviewers {
                 .map_err(|_| anyhow::anyhow!("并行校验任务中断"))?;
             Ok((first?, second?))
         })?;
-        for (report, model) in [(&mut a, &self.primary), (&mut b, second)] {
-            for i in &mut report.issues {
-                i.reason = format!("【{}】{}", model.label, i.reason);
-            }
-        }
-        a.summary = format!(
-            "{} · {}\n{} · {}",
-            self.primary.label, a.summary, second.label, b.summary
-        );
-        a.issues.extend(b.issues);
-        a.validate()?;
-        Ok(a)
+        Ok(vec![
+            (self.primary.label.clone(), a),
+            (second.label.clone(), b),
+        ])
     }
 }
 
@@ -290,10 +302,9 @@ fn main() -> Result<()> {
                 book,
                 chapter,
                 epoch,
-                Command::Review {
-                    agent: &judge.label,
+                Command::Reviews {
                     target,
-                    report,
+                    reports: report,
                 },
             )
         })
@@ -341,11 +352,28 @@ fn main() -> Result<()> {
     eprintln!("已交候选稿 {proposal}，写后复核 · {}", judge.label);
     data["candidate"] = json!(body);
     let post = judge.run(&client, &data, true)?;
-    let conflict = post.issues.iter().any(|i| i.level == Level::Block);
+    let conflict = post
+        .iter()
+        .flat_map(|(_, r)| &r.issues)
+        .any(|i| i.level == Level::Block);
     save_review(ReviewTarget::Proposal(proposal), post)?;
     if conflict {
         bail!("复核发现冲突，已留在候选稿中");
     }
     println!("复核完成。请在写作台查看候选稿 {proposal} 并决定是否采纳。");
     Ok(())
+}
+
+#[test]
+fn review_wrappers_preserve_validation() {
+    let json = r#"{"summary":"通过","issues":[]}"#;
+    for text in [
+        json.to_owned(),
+        format!("结果如下\n```JSON\n{json}\n```\n完成"),
+        format!("结果如下 {json} 完成"),
+    ] {
+        assert_eq!(parse_review(&text).unwrap().summary, "通过");
+    }
+    assert!(parse_review(&format!("{json}\n{json}")).is_err());
+    assert!(parse_review("```json\n{\"summary\":\"\",\"issues\":[]}\n```").is_err());
 }
