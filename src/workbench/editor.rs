@@ -50,6 +50,48 @@ fn issue_cards(ui: &mut Ui<'_>, records: &Value, editor: Option<&Editor>) -> Opt
     locate
 }
 impl Studio {
+    pub(super) fn welcome(&mut self, ui: &mut Ui<'_>) -> Result<()> {
+        ui.column()
+            .fill()
+            .py(20)
+            .items_center()
+            .gap(16)
+            .children(|ui| {
+                ui.spacer();
+                ui.image(&self.logo).size(64, 64);
+                ui.text("叙炉").font_semibold().text_size(30);
+                ui.text("新建第一部作品，或导入已有的 TXT、Markdown 书稿。")
+                    .muted()
+                    .text_size(15);
+                ui.row().gap(12).children(|ui| -> Result<()> {
+                    if ui
+                        .button("新建作品")
+                        .icon(I::Plus)
+                        .primary()
+                        .large()
+                        .clicked()
+                    {
+                        self.show("新建作品")?;
+                    }
+                    if ui
+                        .button("导入书稿")
+                        .icon(I::FolderOpen)
+                        .outline()
+                        .large()
+                        .clicked()
+                    {
+                        self.show("导入书稿")?;
+                    }
+                    Ok(())
+                })?;
+                ui.spacer();
+                ui.text(format!("本地书库   ·   {}", s(&self.state["home"])))
+                    .text_size(12)
+                    .muted();
+                Ok(())
+            })
+    }
+
     pub(super) fn toolbar(&mut self, ui: &mut Ui<'_>) -> Result<()> {
         ui.row()
             .w_fill()

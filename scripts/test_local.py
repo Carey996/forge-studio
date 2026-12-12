@@ -31,6 +31,7 @@ if len(sys.argv)>1:
 with tempfile.TemporaryDirectory() as folder:
     base=Path(folder)
     install(base)
+    subprocess.run([bin_dir / "examples/seed_test_library", base], check=True)
     env=dict(os.environ,FORGE_HOME=folder,FORGE_CLI_DIR=folder,FORGE_WRITER_CLI="codex",FORGE_REVIEWER_CLI="claude",FORGE_WRITER_MODEL="writer",FORGE_REVIEWER_MODEL="critic")
     def run(*args):
         subprocess.run([bin_dir/"forge-pipeline","1","5",*args],env=env,check=True,timeout=20)

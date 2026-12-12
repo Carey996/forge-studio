@@ -1,3 +1,4 @@
+mod support;
 use forge_studio::{desktop::handle, mcp::Server, store::Store};
 use novel_engine::Role;
 use serde_json::{Value, json};
@@ -26,6 +27,7 @@ fn report() -> Value {
 #[test]
 fn proposal_is_reviewed_adopted_and_restorable() {
     let dir = tempdir().unwrap();
+    support::seed(dir.path()).unwrap();
     let d = dir.path();
     let writer = server(d, Role::Writer);
     let reviewer = server(d, Role::Reviewer);
@@ -57,6 +59,7 @@ fn proposal_is_reviewed_adopted_and_restorable() {
 #[test]
 fn stale_proposal_and_cross_chapter_edits() {
     let dir = tempdir().unwrap();
+    support::seed(dir.path()).unwrap();
     let d = dir.path();
     let writer = server(d, Role::Writer);
     let pid = writer.call("propose", &submit()).unwrap()["proposal"].clone();
@@ -87,6 +90,7 @@ fn stale_proposal_and_cross_chapter_edits() {
 #[test]
 fn scopes_and_schema_fail_closed() {
     let dir = tempdir().unwrap();
+    support::seed(dir.path()).unwrap();
     let d = dir.path();
     let r = server(d, Role::Reader);
     let w = server(d, Role::Writer);
@@ -131,6 +135,7 @@ fn scopes_and_schema_fail_closed() {
 #[test]
 fn authors_can_write_and_export_without_agents() {
     let dir = tempdir().unwrap();
+    support::seed(dir.path()).unwrap();
     let d = dir.path();
     let run = |v: Value| handle(d, &v).unwrap();
     run(json!({"op":"create","name":"../作品","lore":"设定"}));
@@ -172,6 +177,7 @@ fn authors_can_write_and_export_without_agents() {
 #[test]
 fn concurrent_clients_preserve_all_proposals() {
     let dir = tempdir().unwrap();
+    support::seed(dir.path()).unwrap();
     let mut jobs = vec![];
     for i in 0..8 {
         let mut child = Command::new(env!("CARGO_BIN_EXE_forge-mcp"))
@@ -200,6 +206,7 @@ fn concurrent_clients_preserve_all_proposals() {
 #[test]
 fn immutable_blobs_reject_corruption() {
     let dir = tempdir().unwrap();
+    support::seed(dir.path()).unwrap();
     let s = Store::open(dir.path()).unwrap();
     let b = s.read(1).unwrap();
     let hash = &b.chapter(1).unwrap().head().body;
@@ -210,6 +217,7 @@ fn immutable_blobs_reject_corruption() {
 #[test]
 fn retrieves_distant_evidence_and_blocks_late_conflicts() {
     let dir = tempdir().unwrap();
+    support::seed(dir.path()).unwrap();
     let reviewer = server(dir.path(), Role::Reviewer);
     let ctx = reviewer
         .call("context", &json!({"book":1,"chapter":5}))
@@ -238,6 +246,7 @@ fn retrieves_distant_evidence_and_blocks_late_conflicts() {
 #[test]
 fn import_is_separate_and_keeps_the_originals() {
     let dir = tempdir().unwrap();
+    support::seed(dir.path()).unwrap();
     let d = dir.path();
     let imported=handle(d,&json!({"op":"create","name":"导入","lore":"","files":[{"title":"之一","body":"一"},{"title":"之二","body":"二"}]})).unwrap();
     assert_eq!(imported["toc"].as_array().unwrap().len(), 2);

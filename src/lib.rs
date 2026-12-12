@@ -6,7 +6,6 @@ pub mod local;
 mod materials;
 pub mod mcp;
 pub mod platform;
-mod sample;
 pub mod store;
 pub mod system;
 pub mod workspace;

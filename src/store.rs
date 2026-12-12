@@ -1,4 +1,3 @@
-use crate::sample;
 use anyhow::{Context, Result, ensure};
 use fs2::FileExt;
 use novel_domain::*;
@@ -67,14 +66,10 @@ impl Store {
             .truncate(false)
             .open(path)?;
         lock.lock_exclusive()?;
-        let s = Self {
+        Ok(Self {
             root: root.canonicalize()?,
             _lock: lock,
-        };
-        if s.ids()?.is_empty() {
-            s.seed()?;
-        }
-        Ok(s)
+        })
     }
     pub fn ids(&self) -> Result<Vec<u64>> {
         let mut ids = Vec::new();
@@ -148,49 +143,6 @@ impl Store {
             self.text(id, &hash)?;
         }
         Ok(hash)
-    }
-    fn seed(&self) -> Result<()> {
-        let mut chapters = Vec::new();
-        for (i, (t, o, x)) in sample::chapters().into_iter().enumerate() {
-            chapters.push(Chapter {
-                versions: vec![engine::version(self, 1, t, o, x, "示例原稿")?],
-                signed: i < 4,
-                ..Default::default()
-            });
-        }
-        let mut b = Book {
-            name: "雾港来信".into(),
-            documents: Default::default(),
-            lore: self.put(1, sample::LORE)?,
-            epoch: 1,
-            serial: 0,
-            chapters,
-        };
-        b.review(
-            5,
-            ReviewTarget::Outline,
-            Record {
-                agent: "提纲校验 · 示例".into(),
-                date: now(),
-                review: Review {
-                    summary: "细纲与已知设定相符。".into(),
-                    issues: vec![],
-                },
-            },
-        )?;
-        b.review(
-            5,
-            ReviewTarget::Manuscript,
-            Record {
-                agent: "连续性校验 · 示例".into(),
-                date: now(),
-                review: Review {
-                    summary: "发现一处时间冲突。".into(),
-                    issues: vec![sample::conflict()],
-                },
-            },
-        )?;
-        self.commit(1, &mut b)
     }
     pub fn create(
         &self,

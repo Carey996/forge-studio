@@ -177,6 +177,12 @@ impl Studio {
         Ok(app)
     }
     fn receive(&mut self, state: Value) {
+        if state["book"].is_null() {
+            self.tabs.clear();
+            self.edit = Editor::default();
+            self.state = state;
+            return;
+        }
         let n = num(&state["chapter"]);
         let book = state["book"] != self.state["book"];
         let changed = book || state["chapter"] != self.state["chapter"];
@@ -338,6 +344,13 @@ impl Studio {
         Ok(())
     }
     fn tick(&mut self, ui: &mut Ui<'_>) -> Result<()> {
+        if self.state["book"].is_null() {
+            if self.panel.is_empty() && self.last_poll.elapsed() >= Duration::from_secs(3) {
+                self.last_poll = Instant::now();
+                self.change(json!({"op":"load"}))?;
+            }
+            return Ok(());
+        }
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 Event::Progress(v) => {
@@ -406,6 +419,11 @@ impl App for Studio {
             .gap(0)
             .bg(Color::hex(0xfffefa))
             .children(|ui| {
+                if self.state["book"].is_null() {
+                    let r = self.welcome(ui);
+                    self.handle(r);
+                    return;
+                }
                 if !self.focus {
                     let r = self.toolbar(ui);
                     self.handle(r);
@@ -518,6 +536,7 @@ mod ui_tests {
     use cpui_test::{Harness, Role, Setup};
     fn editor() -> Result<(tempfile::TempDir, Harness<Studio>)> {
         let dir = tempfile::tempdir()?;
+        crate::support::seed(dir.path())?;
         let mut app = Studio::new(dir.path().into())?;
         app.registry.path = dir.path().join("config/agents.json");
         let ui = Harness::with(
@@ -528,6 +547,38 @@ mod ui_tests {
             app,
         );
         Ok((dir, ui))
+    }
+    #[test]
+    fn empty_library_can_import_cancel_and_create_first_book() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let app = Studio::new(dir.path().into())?;
+        let mut ui = Harness::with(
+            Setup::new()
+                .size(1050, 680)
+                .theme(crate::theme())
+                .fonts(cpui::FontSet::default()),
+            app,
+        );
+        assert!(ui.app.tabs.is_empty());
+        assert!(ui.find(Role::Button, "本地 Agent").is_none());
+        ui.click(Role::Button, "导入书稿");
+        ui.frame();
+        assert!(ui.find(Role::Button, "选择章节文件").is_some());
+        ui.key(cpui::Key::Escape);
+        ui.frame();
+        assert!(!dir.path().join("book-1").exists());
+        ui.click(Role::Button, "新建作品");
+        ui.frame();
+        ui.app.form.name = "我的第一本书".into();
+        ui.frame();
+        ui.click(Role::Button, "创建");
+        ui.frame();
+        assert_eq!(ui.app.state["name"], "我的第一本书");
+        assert_eq!(ui.app.state["book"], 1);
+        assert_eq!(ui.app.tabs, [1]);
+        assert_eq!(ui.app.state["draft"]["body"], "");
+        assert!(ui.find(Role::Button, "本地 Agent").is_some());
+        Ok(())
     }
     #[test]
     fn tab_switch_resize_and_long_chapter_input() -> Result<()> {

@@ -112,6 +112,8 @@ else: print(json.dumps(dict(summary='外部复核',issues=[])))
         else:
             routes["SECONDARY"] = route("second")
             env["FORGE_PARALLEL"] = "1"
+        if task != "probe":
+            subprocess.run([BIN / "examples/seed_test_library", root], check=True)
         proc = subprocess.run(
             [BIN / "forge-pipeline", "1", "5", task],
             env=env,
@@ -132,10 +134,11 @@ else: print(json.dumps(dict(summary='外部复核',issues=[])))
         ch = json.loads(text)["chapters"][-1]
         assert len(ch["versions"]) == 1
         if mode == "blocked":
-            assert (
-                "author" not in calls
-                and "second" in ch["pre"][-1]["issues"][0]["reason"]
-            )
+            assert "author" not in calls and not ch["candidates"]
+            first, second = ch["pre"][-2:]
+            assert first["agent"] == "接口-first · first" and not first["issues"]
+            assert second["agent"] == "接口-second · second"
+            assert second["issues"][0]["reason"] == "时间冲突"
         elif mode == "partial":
             assert (
                 "author" not in calls and len(ch["pre"]) == 1 and not ch["candidates"]
@@ -144,7 +147,8 @@ else: print(json.dumps(dict(summary='外部复核',issues=[])))
             assert not ch["candidates"][-1]["reviews"]
         elif mode == "parallel":
             assert sorted(calls) == ["author", "first", "first", "second", "second"]
-            assert "second" in ch["candidates"][-1]["reviews"][-1]["summary"]
+            reviews = ch["candidates"][-1]["reviews"]
+            assert [r["summary"] for r in reviews] == ["first 审核完成", "second 审核完成"]
         else:
             assert calls == (["first", "first"] if mode == "cli-writer" else ["author"])
             assert len(ch["candidates"][-1]["reviews"]) == 1

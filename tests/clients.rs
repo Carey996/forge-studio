@@ -1,3 +1,4 @@
+mod support;
 // Exercise actual installed clients without opening or changing the user's configuration.
 use forge_studio::{connect::Registry, local::executable};
 use std::{env, path::Path, process::Command};
@@ -9,6 +10,7 @@ fn isolated_registration() {
         assert_eq!(Path::new(&env::var("HOME").unwrap()), home);
         let binary = Path::new(env!("CARGO_BIN_EXE_forge-mcp"));
         let root = home.join("测试 书库");
+        support::seed(&root).unwrap();
         let mgr = Registry::new(&root, 1, &client, binary.into()).unwrap();
         let check = |op: &str, role: &str| {
             mgr.change(op, role).unwrap()["status"]

@@ -1,5 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod jobs;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
 mod workbench;
 use cpui::{BaseColor, Color, Options, Theme};
 fn main() -> anyhow::Result<()> {

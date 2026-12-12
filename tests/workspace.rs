@@ -1,4 +1,5 @@
 #![cfg(all(unix, feature = "pipeline"))]
+mod support;
 
 use anyhow::Result;
 use forge_studio::{desktop::handle, local::CLIENTS, store::Store};
@@ -39,6 +40,7 @@ fn workspace_routing() -> Result<()> {
     assert!(home.join("workspace-test").is_file());
     assert_eq!(env::var_os("HOME").unwrap(), home);
     let root = home.join("书库");
+    support::seed(&root)?;
     let wd = home.join("测试 工作区");
     let sub = wd.join("子目录");
     let bin = home.join("clients");

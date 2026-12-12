@@ -510,6 +510,7 @@ mod tests {
     #[test]
     fn foreign_edit_cannot_be_overwritten_on_tab_switch() -> Result<()> {
         let dir = tempfile::tempdir()?;
+        crate::support::seed(dir.path())?;
         let mut app = Studio::new(dir.path().into())?;
         app.edit.body = "本地未保存的片段".into();
         app.edit.dirty = Some(Instant::now());
@@ -529,6 +530,7 @@ mod tests {
     #[test]
     fn long_chinese_chapter_round_trip() -> Result<()> {
         let dir = tempfile::tempdir()?;
+        crate::support::seed(dir.path())?;
         let mut app = Studio::new(dir.path().into())?;
         let body = "又是一年春，海港上的灯塔亮了。🌊\n".repeat(6000);
         app.edit.body = body.clone();

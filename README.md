@@ -4,7 +4,7 @@
 
 ## 开始写作
 
-macOS 打开 `dist/叙炉.app`。Windows 请将 `ForgeStudio-Windows-x64.zip` 完整解压到固定目录，双击 `forge-studio.exe`，保留同目录下的两个辅助程序和 cloud 文件夹。当前 Windows 包为未签名的交叉编译测试版，未在 Windows 真机验证。首次进入会看到示例《雾港来信》，第 5 章有一处人为设置的时间冲突，报告标有“示例”。
+macOS 打开 `dist/叙炉.app`。Windows 请将 `ForgeStudio-Windows-x64.zip` 完整解压到固定目录，双击 `forge-studio.exe`，保留同目录下的两个辅助程序和 cloud 文件夹。当前 Windows 包为未签名的交叉编译测试版，未在 Windows 真机验证。首次打开空书库时，点击「新建作品」或「导入书稿」。在创建或导入之前，书库里没有作品。
 
 1. 点顶部「我的书库」，在书库新建作品，或选择「导入书稿」。每个 UTF-8 的 TXT 或 Markdown 文件作为一章，按文件名自然排序。开头的「第001章 标题」会识别为章名。合计不超过 30 MB，每章不超过 2 MB。
 2. 「故事设定」里写下背景、人物关系、时间线与文风。从左栏「作品资料」分别管理人物和参考文档。用目录旁的加号建立新章节。点击章名或细纲即可编辑。
@@ -152,7 +152,7 @@ CPUI 测试在临时书库验证中文预编辑、提交、撤销重做、切章
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
-cargo build --bins --features pipeline
+cargo build --bins --features pipeline --example seed_test_library
 python3 scripts/test_local.py
 python3 scripts/test_pipeline.py
 python3 scripts/test_profiles.py

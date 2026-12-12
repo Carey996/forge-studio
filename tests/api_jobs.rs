@@ -1,6 +1,7 @@
 #![cfg(feature = "pipeline")]
 #[path = "../src/jobs.rs"]
 mod jobs;
+mod support;
 use forge_studio::{
     api::{Profile, Registry},
     desktop,
@@ -26,6 +27,7 @@ fn edits_during_inference_do_not_block_or_accept_a_stale_report() -> anyhow::Res
 fn run_worker(edit_during_request: bool) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("library");
+    support::seed(&root)?;
     let state = desktop::handle(&root, &json!({"op":"load"}))?;
     desktop::handle(
         &root,

@@ -1,3 +1,4 @@
+mod support;
 use forge_studio::{desktop::handle, mcp::Server};
 use novel_engine::Role;
 use serde_json::{Value, json};
@@ -6,6 +7,7 @@ use std::{fs, path::Path};
 #[test]
 fn long_markdown_is_versioned_isolated_and_exported() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
+    support::seed(dir.path())?;
     let root = dir.path();
     let call = |v: Value| handle(root, &v);
     let loaded = call(json!({"op":"load"}))?;
@@ -48,6 +50,7 @@ fn long_markdown_is_versioned_isolated_and_exported() -> anyhow::Result<()> {
 #[test]
 fn only_active_opted_in_materials_reach_agents() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
+    support::seed(dir.path())?;
     let call = |v: Value| handle(dir.path(), &v);
     let mut server = Server {
         role: Role::Reader,
@@ -100,6 +103,7 @@ fn only_active_opted_in_materials_reach_agents() -> anyhow::Result<()> {
 #[test]
 fn incomplete_manifest_cannot_be_silently_rewritten() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
+    support::seed(dir.path())?;
     let root = dir.path();
     handle(root, &json!({"op":"load"}))?;
     let file = root.join("book-1/book.json");

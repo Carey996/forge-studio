@@ -49,6 +49,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                GOOGLE_GEMINI_BASE_URL=f"http://127.0.0.1:{server.server_port}",
                FORGE_WRITER_CLI="gemini", FORGE_WRITER_MODEL="pro",
                FORGE_REVIEWER_CLI="gemini", FORGE_REVIEWER_MODEL="flash")
+    subprocess.run([binary.parent / "examples/seed_test_library", home / "books"], check=True)
     subprocess.run([binary, "1", "5", "generate"], cwd=tmp, env=env, timeout=65, check=True)
     assert [writer for _, writer, _, manuscript in requests if manuscript] == [False, True, False], requests
     assert all(not tools for _, _, tools, _ in requests), requests
@@ -63,5 +64,5 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
     server.shutdown()
     assert len(requests) == 2 and all(not tools for _, _, tools, _ in requests), requests
     reports = json.loads((home / "books/book-1/book.json").read_text())["chapters"][4]["post"]
-    assert reports[-1]["agent"] == "gemini/flash + gemini/flash-lite"
+    assert [r["agent"] for r in reports[-2:]] == ["gemini/flash", "gemini/flash-lite"]
     print("Gemini CLI + engine precheck, draft, review and parallel agents OK")

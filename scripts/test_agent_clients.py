@@ -156,6 +156,7 @@ with tempfile.TemporaryDirectory() as folder:
 
     for a, b in [("dsh", "codebuddy"), ("codebuddy", "dsh")]:
         run("probe", a, b)
+    subprocess.run([runner.parent / "examples/seed_test_library", p / "library"], check=True)
     for a, b in [("dsh", "codebuddy"), ("codebuddy", "dsh")]:
         run("generate", a, b)
     print("DSH + WorkBuddy Code loopback OK")

@@ -239,6 +239,7 @@ mod tests {
     #[test]
     fn manage_without_installed_clients() -> Result<()> {
         let dir = tempfile::tempdir()?;
+        crate::support::seed(&dir.path().join("library"))?;
         let mut app = Studio::new(dir.path().join("library"))?;
         app.registry.path = dir.path().join("settings/profiles.json");
         let mut ui = Harness::with(

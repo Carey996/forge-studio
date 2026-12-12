@@ -94,8 +94,14 @@ pub fn handle(root: &Path, a: &Value) -> Result<Value> {
             a["workspacePath"].as_str().map(Path::new),
         )?;
     }
-    if op == "load" && !s.ids()?.contains(&id) {
-        id = s.ids()?[0];
+    if op == "load" {
+        let ids = s.ids()?;
+        let Some(&first) = ids.first() else {
+            return Ok(json!({"library": [], "book": null, "home":s.root}));
+        };
+        if !ids.contains(&id) {
+            id = first;
+        }
     }
     let requested = a["chapter"]
         .as_u64()

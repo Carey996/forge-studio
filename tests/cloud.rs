@@ -1,3 +1,4 @@
+mod support;
 use forge_studio::{cloud::Cloud, desktop::handle};
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +24,7 @@ impl Drop for Fixture {
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
+        support::seed(&dir.path().join("books")).unwrap();
         let mut node = Command::new("node")
             .arg("tests/mock-docs.mjs")
             .arg(dir.path())

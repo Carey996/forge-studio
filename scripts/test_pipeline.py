@@ -41,6 +41,7 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 for mode in ["ok","pre","post","invalid","timeout"]:
     with tempfile.TemporaryDirectory() as root:
         calls.clear()
+        subprocess.run([BIN / "examples/seed_test_library", root], check=True)
         env = dict(os.environ,FORGE_HOME=root,NO_PROXY="127.0.0.1")
         for role in ["writer","reviewer"]:
             prefix = "FORGE_" + role.upper() + "_"

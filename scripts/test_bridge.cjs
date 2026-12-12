@@ -38,6 +38,10 @@ async function test() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "forge-sdk-"));
   const client = new Client({ name: "forge-test", version: "1.0" });
   try {
+    require("node:child_process").execFileSync(
+      path.resolve("target", process.env.PROFILE || "debug", "examples", "seed_test_library"),
+      [home],
+    );
     await client.connect(
       new StdioClientTransport({
         command: path.resolve(

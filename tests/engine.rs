@@ -1,3 +1,4 @@
+mod support;
 // Exercise the same permissions without MCP schema validation or the GUI.
 use anyhow::Result;
 use forge_studio::{desktop, mcp::Server, store::Store};
@@ -8,6 +9,7 @@ use serde_json::json;
 #[test]
 fn engine_enforces_roles_scope_and_epoch_before_writing() -> Result<()> {
     let root = tempfile::tempdir()?;
+    support::seed(root.path())?;
     let repo = Store::open(root.path())?;
     let other = repo.create("另一本书", "不应被访问", None, None)?;
     let scoped = |role| {
@@ -63,6 +65,7 @@ fn engine_enforces_roles_scope_and_epoch_before_writing() -> Result<()> {
 #[test]
 fn direct_context_matches_mcp_after_desktop_edit() -> Result<()> {
     let root = tempfile::tempdir()?;
+    support::seed(root.path())?;
     let state = desktop::handle(
         root.path(),
         &json!({"op":"save_material","book":1,"chapter":5,"epoch":1,
@@ -98,6 +101,7 @@ fn direct_context_matches_mcp_after_desktop_edit() -> Result<()> {
 #[test]
 fn batch_reviews_commit_once_or_not_at_all() -> Result<()> {
     let root = tempfile::tempdir()?;
+    support::seed(root.path())?;
     let repo = Store::open(root.path())?;
     let engine = NovelEngine::new(
         &repo,
@@ -138,6 +142,7 @@ fn batch_reviews_commit_once_or_not_at_all() -> Result<()> {
 #[test]
 fn optional_null_keeps_required_and_unknown_checks() -> Result<()> {
     let root = tempfile::tempdir()?;
+    support::seed(root.path())?;
     let server = Server {
         root: root.path().into(),
         role: Role::Writer,
@@ -160,6 +165,7 @@ fn optional_null_keeps_required_and_unknown_checks() -> Result<()> {
 #[test]
 fn unchanged_save_preserves_serial_and_title_is_searchable() -> Result<()> {
     let root = tempfile::tempdir()?;
+    support::seed(root.path())?;
     let repo = Store::open(root.path())?;
     let engine = NovelEngine::new(&repo, Actor::Author);
     let initial = repo.read(1)?;
