@@ -273,8 +273,14 @@ fn notion_requires_child_pages_and_google_requires_official_drive() {
 }
 #[test]
 fn material_sync_checks_revision_and_preserves_history() {
+    for kind in ["参考资料", "创作策划", "调研资料"] {
+        check_material_sync(kind);
+    }
+}
+
+fn check_material_sync(kind: &str) {
     let mut f = Fixture::new();
-    f.gui(json!({"op":"save_material","epoch":1,"kind":"参考资料","title":"钟表史","body":"本地手稿"}));
+    f.gui(json!({"op":"save_material","epoch":1,"kind":kind,"title":"钟表史","body":"本地手稿"}));
     let mut req = target();
     req["target"] = json!("material:1");
     req["revision"] = json!(1);
@@ -285,6 +291,8 @@ fn material_sync_checks_revision_and_preserves_history() {
     f.request(&req, "pull", &p).unwrap();
     let state = f.gui(json!({"op":"load"}));
     assert_eq!(state["materials"][0]["revision"], 2);
+    assert_eq!(state["materials"][0]["kind"], kind);
+    assert_eq!(state["materials"][0]["shared"], false);
     assert_eq!(state["links"]["material:1"]["document"], "test");
     assert_eq!(
         f.gui(json!({"op":"material","epoch":1,"id":1}))["body"],

@@ -72,6 +72,8 @@ fn run_worker(edit_during_request: bool) -> anyhow::Result<()> {
         input.read_exact(&mut body).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["model"], "override");
+        let policy = value["messages"][0]["content"].as_str().unwrap();
+        assert!(policy.contains("创作策划") && policy.contains("调研资料"));
         let prompt = value["messages"][1]["content"].as_str().unwrap();
         assert!(prompt.contains("沈砚随身带着铜怀表"));
         assert!(!prompt.contains("不发送这一段"));

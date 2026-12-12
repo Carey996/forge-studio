@@ -1,10 +1,13 @@
 use super::*;
 use novel_domain::KINDS;
 
+pub(super) type Hits = std::collections::BTreeMap<u64, String>;
+
 #[derive(Default)]
 pub(super) struct Library {
     kind: String,
     query: String,
+    pub(super) hits: Hits,
     archived: bool,
     entry: Option<Entry>,
     pub(super) discard: bool,
@@ -22,9 +25,28 @@ struct Entry {
     versions: Vec<(u64, String)>,
     selected: u64,
     dirty: bool,
+    source: Option<(String, String)>,
 }
 impl Library {
-    pub(super) fn dirty(&self) -> bool {
+    pub(super) fn for_panel(panel: &str) -> Self {
+        let kind = match panel {
+            PLANNING | RESEARCH => panel.to_owned(),
+            _ => String::new(),
+        };
+        Self {
+            kind,
+            ..Default::default()
+        }
+    }
+    fn draft(&mut self, body: String) {
+        self.insert(Entry {
+            kind: self.category(),
+            dirty: !body.is_empty(),
+            body,
+            ..Default::default()
+        });
+    }
+    fn dirty(&self) -> bool {
         self.entry.as_ref().is_some_and(|e| e.dirty)
     }
     fn insert(&mut self, e: Entry) {
@@ -47,8 +69,11 @@ fn categories() -> Vec<(String, String)> {
         .collect()
 }
 impl Studio {
+    pub(super) fn unsaved_material(&self) -> bool {
+        matches!(self.panel, "作品资料" | PLANNING | RESEARCH) && self.materials.dirty()
+    }
     pub(super) fn close_sheet(&mut self) {
-        if self.panel == "作品资料" && self.materials.dirty() {
+        if self.unsaved_material() {
             self.materials.discard = true;
         } else {
             self.panel = "";
@@ -80,14 +105,15 @@ impl Studio {
             versions,
             selected: version.unwrap_or(revision),
             dirty,
+            source: None,
         });
         Ok(())
     }
     fn commit_material(&mut self, a: Value) -> Result<()> {
         let state = self.request(a)?;
         self.receive(state);
-        self.materials = Library::default();
-        self.notice = "已保存到作品资料".into();
+        self.materials = Library::for_panel(self.panel);
+        self.notice = format!("已保存到{}", self.panel);
         self.error.clear();
         Ok(())
     }
@@ -96,18 +122,51 @@ impl Studio {
             return self.material_editor(ui);
         }
         let l = &mut self.materials;
-        let mut kinds = categories();
-        kinds.insert(0, ("".into(), "全部分类".into()));
+        let module = preparation::module(self.panel);
+        let mut draft = None;
+        if let Some(module) = &module {
+            info(ui, module.description);
+            ui.row().gap(8).items_center().w_fill().children(|ui| {
+                ui.text("从模板开始").font_semibold();
+                for (name, body) in module.templates {
+                    if ui.button(name).outline().clicked() {
+                        draft = Some(body.to_owned());
+                    }
+                }
+            });
+            ui.separator();
+        }
         let mut create = false;
         let mut settings = false;
+        let mut search = false;
         ui.row().items_center().gap(8).w_fill().children(|ui| {
-            ui.select(&mut l.kind, &kinds).w(145);
-            ui.text_input(&mut l.query)
-                .placeholder("按标题查找")
+            if module.is_none() {
+                let mut kinds = categories();
+                kinds.insert(0, ("".into(), "全部分类".into()));
+                if ui.select(&mut l.kind, &kinds).w(145).changed() {
+                    l.hits.clear();
+                }
+            }
+            if ui
+                .text_input(&mut l.query)
+                .aria_label("搜索资料")
+                .placeholder("按标题查找，或输入关键词搜正文")
                 .icon(I::Search)
                 .clearable()
-                .w_fill();
-            ui.checkbox(&mut l.archived, "已归档");
+                .w_fill()
+                .response()
+                .changed()
+            {
+                l.hits.clear();
+            }
+            search = ui
+                .button("搜正文")
+                .outline()
+                .disabled(l.query.trim().is_empty())
+                .clicked();
+            if ui.checkbox(&mut l.archived, "已归档").changed() {
+                l.hits.clear();
+            }
         });
         ui.row().items_center().gap(8).w_fill().children(|ui| {
             create = ui.button("新建文档").primary().icon(I::Plus).clicked();
@@ -127,7 +186,7 @@ impl Studio {
         });
         info(
             ui,
-            "每个人物、地点或参考来源都可以单独成篇。先选分类，再导入 Markdown 或 TXT。每份最多 2 MB，默认不提供给 Agent。",
+            "可导入 Markdown 或 TXT，每份最多 2 MB。新建和导入的文档默认不提供给 Agent。",
         );
         ui.row().gap(8).children(|ui| {
             settings = ui
@@ -136,14 +195,22 @@ impl Studio {
                 .icon(I::Layers)
                 .clicked();
         });
+        if search {
+            let (tx, root, book) = (self.tx.clone(), self.root.clone(), num(&self.state["book"]));
+            let (kind, archived, query) = (l.kind.clone(), l.archived, l.query.clone());
+            self.error.clear();
+            self.busy = true;
+            thread::spawn(move || {
+                let result = desktop::search_materials(&root, book, &kind, archived, &query);
+                let _ = tx.send(Event::MaterialSearch(result));
+            });
+            return Ok(());
+        }
         if settings {
             return self.show("故事设定");
         }
-        if create {
-            l.insert(Entry {
-                kind: l.category(),
-                ..Default::default()
-            });
+        if create || draft.is_some() {
+            l.draft(draft.unwrap_or_default());
             return Ok(());
         }
         if let Some(paths) = ui.file_dialog_result("materials")
@@ -164,7 +231,8 @@ impl Studio {
             for item in list(&self.state["materials"]).iter().filter(|m| {
                 m["kind"] == kind
                     && m["archived"] == l.archived
-                    && s(&m["title"]).contains(l.query.trim())
+                    && (s(&m["title"]).contains(l.query.trim())
+                        || l.hits.contains_key(&num(&m["id"])))
             }) {
                 if !group {
                     ui.separator();
@@ -204,6 +272,9 @@ impl Studio {
                         .muted()
                         .text_size(13);
                     });
+                    if let Some(snippet) = l.hits.get(&id) {
+                        info(ui, snippet);
+                    }
                 });
             }
         }
@@ -238,9 +309,31 @@ impl Studio {
         let mut copy = false;
         let mut back = false;
         let mut history = false;
+        let mut follow = None;
+        let mut preview = None;
+        let dedicated = matches!(self.panel, PLANNING | RESEARCH);
         ui.row().gap(8).items_center().w_fill().children(|ui| {
             back = ui.button("返回目录").ghost().clicked();
             ui.spacer();
+            if let Some(id) = e.id
+                && !e.archived
+                && dedicated
+            {
+                let (name, target) = if self.panel == PLANNING {
+                    ("新建调研", RESEARCH)
+                } else {
+                    ("据此策划", PLANNING)
+                };
+                if ui
+                    .button(name)
+                    .outline()
+                    .disabled(e.dirty)
+                    .tooltip("先保存当前版本，再创建关联文档。仅引用编号和版本。")
+                    .clicked()
+                {
+                    follow = Some((target, id, e.revision));
+                }
+            }
             if e.id.is_some() {
                 copy = ui.button("另存副本").outline().clicked();
             }
@@ -253,7 +346,11 @@ impl Studio {
         });
         ui.key(l.generation, |ui| {
             ui.row().gap(8).w_fill().children(|ui| {
-                e.dirty |= ui.select(&mut e.kind, &categories()).w(148).changed();
+                if dedicated {
+                    ui.text(&e.kind).font_semibold();
+                } else {
+                    e.dirty |= ui.select(&mut e.kind, &categories()).w(148).changed();
+                }
                 e.dirty |= ui
                     .text_input(&mut e.title)
                     .w_fill()
@@ -263,15 +360,46 @@ impl Studio {
                     .response()
                     .changed();
             });
+            let source = preparation::source(&e.body);
+            if let Some((id, version)) = source {
+                ui.row().gap(8).items_center().children(|ui| {
+                    ui.text(format!("关联资料 #{id} · v{version}")).muted();
+                    if e.source.is_none() {
+                        if ui.button("查看来源").link().clicked() {
+                            preview = Some((id, version));
+                        }
+                    } else if ui.button("收起来源").link().clicked() {
+                        e.source = None;
+                    }
+                });
+                if let Some((title, text)) = &mut e.source {
+                    ui.text(title.as_str()).w_fill().truncate().font_semibold();
+                    ui.textarea(text)
+                        .aria_label("来源正文")
+                        .read_only()
+                        .w_fill()
+                        .h(148);
+                }
+            }
             ui.with_theme(ui.theme().with_font_size(16.), |ui| {
-                e.dirty |= ui
+                let changed = ui
                     .textarea(&mut e.body)
                     .aria_label("资料正文")
                     .w_fill()
                     .h(350)
-                    .placeholder("用 Markdown 记录人物经历、关系变化、资料出处或任意长文…")
+                    .placeholder(match e.kind.as_str() {
+                        PLANNING => "写下创作目标、读者期待与情节安排…",
+                        RESEARCH => "记录问题、出处、核验结论和可用的细节…",
+                        _ => "用 Markdown 记录人物经历、关系变化、资料出处或任意长文…",
+                    })
                     .response()
                     .changed();
+                if changed {
+                    e.dirty = true;
+                    if preparation::source(&e.body) != source {
+                        e.source = None;
+                    }
+                }
             });
             ui.row().gap(12).items_center().w_fill().children(|ui| {
                 e.dirty |= ui.checkbox(&mut e.shared, "供 Agent 使用").changed();
@@ -302,7 +430,17 @@ impl Studio {
             });
             info(ui, "载入旧版后保存为新版本。授权与归档状态沿用当前设置。");
         }
-        if save || copy {
+        if let Some((target, id, version)) = follow {
+            self.show(target)?;
+            self.materials
+                .draft(preparation::linked_draft(target, id, version));
+        } else if let Some((id, version)) = preview {
+            let mut doc = self.request(json!({"op":"material","id":id,"version":version}))?;
+            let label = format!("{} · {}", s(&doc["kind"]), s(&doc["title"]));
+            let body = serde_json::from_value(doc["body"].take())?;
+            self.materials.entry.as_mut().unwrap().source = Some((label, body));
+            self.error.clear();
+        } else if save || copy {
             let mut a = json!({"op":"save_material","kind":e.kind,"body":e.body,"title":e.title,"shared":!copy&&e.shared,"archived":!copy&&e.archived});
             if !copy && let Some(id) = e.id {
                 a["id"] = json!(id);

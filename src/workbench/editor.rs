@@ -154,7 +154,7 @@ impl Studio {
             .column()
             .fill()
             .p(16)
-            .gap(12)
+            .gap(8)
             .bg(WASH)
             .children(|ui| -> Result<()> {
                 ui.image(&self.cover)
@@ -174,31 +174,35 @@ impl Studio {
                     ),
                 );
                 ui.separator();
-                let panel = ui.row().w_fill().gap(6).children(|ui| {
-                    if ui
-                        .button("作品资料")
-                        .small()
-                        .outline()
-                        .w_fill()
-                        .tooltip("人物设定、参考资料与分卷大纲")
-                        .clicked()
-                    {
-                        return Some("作品资料");
+                for row in [
+                    [
+                        (PLANNING, "选题定位、剧情设计与连载计划"),
+                        (RESEARCH, "来源笔记、事实核验与同类作品分析"),
+                    ],
+                    [
+                        ("作品资料", "全部资料、人物设定与分卷大纲"),
+                        ("工作区", "绑定本地文件夹，设置外部 Agent 的工作目录"),
+                    ],
+                ] {
+                    let panel = ui.row().w_fill().gap(6).children(|ui| {
+                        let mut selected = None;
+                        for (name, hint) in row {
+                            if ui
+                                .button(name)
+                                .small()
+                                .outline()
+                                .w_fill()
+                                .tooltip(hint)
+                                .clicked()
+                            {
+                                selected = Some(name);
+                            }
+                        }
+                        selected
+                    });
+                    if let Some(panel) = panel {
+                        return self.show(panel);
                     }
-                    if ui
-                        .button("工作区")
-                        .small()
-                        .outline()
-                        .w_fill()
-                        .tooltip("绑定本地文件夹，设置外部 Agent 的工作目录")
-                        .clicked()
-                    {
-                        return Some("工作区");
-                    }
-                    None
-                });
-                if let Some(panel) = panel {
-                    return self.show(panel);
                 }
                 let add = ui.row().w_fill().items_center().children(|ui| {
                     ui.text("章节目录").font_semibold();

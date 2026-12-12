@@ -118,7 +118,7 @@ impl Studio {
                         self.change(a)?;self.filter.clear();
                     }
                 }
-                "作品资料"=>self.material_ui(ui)?,
+                "作品资料"|PLANNING|RESEARCH=>self.material_ui(ui)?,
                 "工作区"=>self.workspace_panel(ui)?,
                 "故事设定"=>{
                     ui.text_input(&mut f.name).w_fill().placeholder("作品名称").max_length(120);

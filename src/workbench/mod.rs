@@ -2,12 +2,14 @@ mod agents;
 mod editor;
 mod materials;
 mod panels;
+mod preparation;
 mod services;
 mod workspace;
 use crate::jobs;
 use anyhow::{Context, Result, ensure};
 use cpui::{App, Bitmap, Color, FileDialog, IconName as I, Shortcut, Ui, Window};
 use forge_studio::{cloud, connect, desktop, local};
+use novel_domain::{PLANNING, RESEARCH};
 use serde_json::{Value, json};
 use services::Documents;
 use std::{
@@ -97,6 +99,7 @@ enum Event {
     Progress(Value),
     Client(Result<Value>),
     Cloud(Result<Value>),
+    MaterialSearch(Result<materials::Hits>),
 }
 pub struct Studio {
     root: PathBuf,
@@ -261,7 +264,9 @@ impl Studio {
         self.panel = panel;
         let f = &mut self.form;
         match panel {
-            "作品资料" => self.materials = Default::default(),
+            "作品资料" | PLANNING | RESEARCH => {
+                self.materials = materials::Library::for_panel(panel)
+            }
             "故事设定" => {
                 f.name = s(&self.state["name"]).into();
                 f.plan = s(&self.state["plan"]).into();
@@ -369,6 +374,10 @@ impl Studio {
                     self.busy = false;
                     self.form.status = s(&r?["status"]).into();
                 }
+                Event::MaterialSearch(r) => {
+                    self.busy = false;
+                    self.materials.hits = r?;
+                }
                 Event::Cloud(r) => {
                     self.busy = false;
                     self.cloud_reply(r?)?;
@@ -457,11 +466,13 @@ impl App for Studio {
             let name = self.panel;
             ui.sheet("panel")
                 .title(name)
-                .size(if matches!(name, "云文档" | "作品资料") {
-                    720
-                } else {
-                    600
-                })
+                .size(
+                    if matches!(name, "云文档" | "作品资料" | PLANNING | RESEARCH) {
+                        720
+                    } else {
+                        600
+                    },
+                )
                 .children(|ui| {
                     ui.row().w_fill().children(|ui| {
                         ui.spacer();
@@ -514,7 +525,7 @@ impl App for Studio {
         ));
     }
     fn close_requested(&mut self, _: Window) -> bool {
-        if self.panel == "作品资料" && self.materials.dirty() {
+        if self.unsaved_material() {
             self.materials.discard = true;
             return false;
         }
@@ -673,6 +684,80 @@ mod ui_tests {
         Ok(())
     }
     #[test]
+    fn research_can_seed_a_private_plan_without_copying_the_source() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        ui.resize(1050, 680);
+        ui.click(Role::Button, "调研资料");
+        ui.frame();
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            ui.assert_snapshot("research");
+        }
+        ui.click(Role::Button, "来源笔记");
+        ui.frame();
+        ui.click(Role::TextInput, "文档标题");
+        ui.type_text("潮汐表");
+        ui.click(Role::MultilineTextInput, "资料正文");
+        ui.type_text("港务年鉴");
+        ui.click(Role::Button, "保存文档");
+        ui.frame();
+        ui.click(Role::TextInput, "搜索资料");
+        ui.type_text("港务年鉴");
+        ui.frame();
+        assert!(ui.find(Role::Button, "潮汐表").is_none());
+        ui.click(Role::Button, "搜正文");
+        let start = Instant::now();
+        while ui.app.busy && start.elapsed() < Duration::from_secs(3) {
+            ui.frame();
+        }
+        ui.frame();
+        ui.click(Role::Button, "潮汐表");
+        ui.frame();
+        ui.click(Role::Button, "据此策划");
+        ui.frame();
+        assert_eq!(ui.app.panel, "创作策划");
+        ui.key(cpui::Key::Escape);
+        ui.frame();
+        ui.frame();
+        ui.click(Role::Button, "继续编辑");
+        ui.frame();
+        ui.click(Role::TextInput, "文档标题");
+        ui.type_text("开篇悬念");
+        ui.click(Role::Button, "保存文档");
+        ui.frame();
+        assert!(ui.find(Role::Button, "潮汐表").is_none());
+        ui.click(Role::Button, "开篇悬念");
+        ui.frame();
+        // A later edit must not silently change the evidence behind the plan.
+        ui.app
+            .request(json!({"op":"save_material","id":1,"revision":1,
+            "kind":"调研资料","title":"潮汐表修订版","body":"新版结论"}))?;
+        ui.click(Role::Button, "查看来源");
+        ui.frame();
+        assert!(ui.find(Role::MultilineTextInput, "来源正文").is_some());
+        assert!(ui.find(Role::Label, "调研资料 · 潮汐表").is_some());
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            ui.assert_snapshot("planning");
+        }
+        let research = ui
+            .app
+            .request(json!({"op":"material","id":1,"version":1}))?;
+        assert_eq!(research["kind"], "调研资料");
+        assert!(s(&research["body"]).contains("港务年鉴"));
+        assert!(s(&research["body"]).contains("出处"));
+        let plan = ui.app.request(json!({"op":"material","id":2}))?;
+        assert_eq!(plan["kind"], "创作策划");
+        assert_eq!(plan["shared"], false);
+        assert!(!s(&plan["body"]).contains("港务年鉴"));
+        assert!(!s(&plan["body"]).contains("潮汐表"));
+        ui.click(Role::Button, "新建调研");
+        ui.frame();
+        assert_eq!(ui.app.panel, RESEARCH);
+        ui.click(Role::Button, "查看来源");
+        ui.frame();
+        assert!(ui.find(Role::Label, "创作策划 · 开篇悬念").is_some());
+        Ok(())
+    }
+    #[test]
     fn workspace_is_accessible_at_minimum_size() -> Result<()> {
         let (dir, mut ui) = editor()?;
         ui.resize(1050, 680);
@@ -779,6 +864,8 @@ mod ui_tests {
         let (_dir, mut ui) = editor()?;
         for name in [
             "本地 Agent",
+            PLANNING,
+            RESEARCH,
             "故事设定",
             "版本记录",
             "我的书库",

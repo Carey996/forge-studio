@@ -220,3 +220,35 @@ pub fn handle(root: &Path, a: &Value) -> Result<Value> {
         "candidates":c.candidates,"draft":engine::draft(&s,id,c.head())?
     }))
 }
+
+/// Local author search includes private notes. Never expose it to an agent.
+pub fn search_materials(
+    root: &Path,
+    book: u64,
+    kind: &str,
+    archived: bool,
+    query: &str,
+) -> Result<std::collections::BTreeMap<u64, String>> {
+    let query = query.trim();
+    ensure!(!query.is_empty(), "请输入关键词");
+    let store = Store::open(root)?;
+    let b = store.read(book)?;
+    let mut hits = std::collections::BTreeMap::new();
+    for (i, doc) in b.documents.materials.iter().enumerate() {
+        let head = doc.head();
+        if head.archived != archived || (!kind.is_empty() && head.kind != kind) {
+            continue;
+        }
+        let text = store.material_text(book, &b, i + 1, doc.revision())?;
+        if let Some(pos) = text.find(query) {
+            let start = text[..pos]
+                .char_indices()
+                .rev()
+                .nth(15)
+                .map_or(0, |(i, _)| i);
+            let snippet = text[start..].chars().take(90).collect::<String>();
+            hits.insert(i as u64 + 1, snippet.replace(['\n', '\r'], " "));
+        }
+    }
+    Ok(hits)
+}

@@ -31,7 +31,7 @@ impl Server {
             ),
             spec(
                 "materials",
-                "列出本书授权给 Agent 的作品资料。指定 id 读取该文档全文。",
+                "列出本书授权给 Agent 的资料。创作策划表示作者意图，调研资料仅供参考。指定 id 读取文档全文。",
                 json!({"book":number,"id":number}),
                 &["book"],
             ),

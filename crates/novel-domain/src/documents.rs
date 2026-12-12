@@ -61,7 +61,9 @@ impl Documents {
             .collect()
     }
 }
-pub const KINDS: [&str; 8] = [
+pub const PLANNING: &str = "创作策划";
+pub const RESEARCH: &str = "调研资料";
+pub const KINDS: [&str; 10] = [
     "人物设定",
     "参考资料",
     "世界观",
@@ -69,6 +71,8 @@ pub const KINDS: [&str; 8] = [
     "地点与势力",
     "伏笔",
     "分卷大纲",
+    PLANNING,
+    RESEARCH,
     "其他",
 ];
 #[derive(Serialize, Deserialize, Clone, PartialEq)]

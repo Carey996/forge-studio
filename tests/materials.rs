@@ -124,3 +124,53 @@ fn incomplete_manifest_cannot_be_silently_rewritten() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn planning_and_research_are_distinct_and_share_only_by_consent() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    support::seed(dir.path())?;
+    let call = |v: Value| handle(dir.path(), &v);
+    let private = "## 出处\n港务年鉴，第 17 页";
+    call(json!({"op":"import_materials","epoch":1,"kind":"调研资料",
+        "files":[{"title":"潮汐表","body":private}]}))?;
+    let state = call(json!({"op":"save_material","epoch":1,"kind":"创作策划",
+        "title":"开篇悬念","body":"涨潮前找到怀表","shared":true}))?;
+    assert_eq!(state["materials"][0]["shared"], false);
+    let search =
+        |kind| forge_studio::desktop::search_materials(dir.path(), 1, kind, false, "港务年鉴");
+    assert!(search("调研资料")?[&1].contains("港务年鉴"));
+    assert!(search("创作策划")?.is_empty());
+    assert_eq!(state["epoch"], 2);
+    let reader = Server {
+        role: Role::Reader,
+        scope: Some(1),
+        root: dir.path().into(),
+    };
+    let context = reader.call("context", &json!({"book":1,"chapter":1}))?;
+    assert_eq!(context["materials"][0]["kind"], "创作策划");
+    assert!(!context.to_string().contains("港务年鉴"));
+    assert!(reader.call("materials", &json!({"book":1,"id":1})).is_err());
+    let out = call(json!({"op":"export"}))?;
+    let folder = Path::new(out["exported"].as_str().unwrap()).join("资料");
+    assert_eq!(
+        fs::read_to_string(folder.join("调研资料/0001-潮汐表.md"))?,
+        private
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("创作策划/0002-开篇悬念.md"))?,
+        "涨潮前找到怀表"
+    );
+    call(
+        json!({"op":"save_material","epoch":2,"id":1,"revision":1,"kind":"调研资料",
+        "title":"潮汐表","body":"已查证的潮汐数据","shared":true}),
+    )?;
+    assert_eq!(
+        reader.call("materials", &json!({"book":1,"id":1}))?["kind"],
+        "调研资料"
+    );
+    assert_eq!(
+        call(json!({"op":"material","epoch":3,"id":1,"version":1}))?["body"],
+        private
+    );
+    Ok(())
+}
