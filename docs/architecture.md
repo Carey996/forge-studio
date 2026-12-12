@@ -12,7 +12,10 @@ Cargo Workspace 中有三个包。修改章节规则时从领域层开始，新�
 flowchart TD
     gui[桌面工作台] --> desktop[desktop.rs]
     external[外部 Agent] --> mcp[mcp.rs]
-    worker[forge-pipeline] --> engine[novel-engine]
+    gui --> jobs[jobs.rs]
+    jobs --> worker[forge-pipeline]
+    worker --> adapters[CLI / ACP / API / A2A]
+    worker --> engine[novel-engine]
     desktop --> engine
     mcp --> engine
     engine --> domain[novel-domain]
@@ -27,6 +30,14 @@ flowchart TD
 - [MCP 适配器](../src/mcp.rs) 负责 JSON-RPC、工具列表和参数格式。服务端根据启动参数构造角色和作品范围。引擎再次校验权限，Agent 通过 `execute` 只取得变更摘要。
 - [后台任务](../src/bin/forge-pipeline.rs) 按角色直接调用引擎。每次查询和写入单独打开仓储。等待外部 CLI 或 HTTP 返回期间释放书库锁。并行校验汇总完成后再提交一次。
 - [云文档](../src/cloud.rs) 在远程请求后重新核对版本和绑定。拉取资料复用 `stage_document`，将文档版本和远端关联写入同一次索引提交。
+
+## 多 Agent 调度
+
+[调度台](../src/workbench/dispatch.rs) 负责分工、确认和成果预览。[工作流模型](../src/flow.rs) 根据选项生成步骤，限制总编只能建议复用已配置的角色。总编建议本身是一次独立运行。作者应用建议后，必须再次启动才会派发写作任务。
+
+[任务进程管理](../src/jobs.rs) 核对章节、版本、工作区和需要执行的角色。凭据按需解析，经标准输入传给子进程。每本书的 `.workflow.json` 保存选项和角色引用，`.tasks/<uuid>.json` 保存任务目标、阶段状态、成果正文和候选稿编号。记录是本地明文，随书库备份。列表限制为最近 30 条，旧文件不会自动删除。
+
+[执行器](../src/bin/pipeline/workflow.rs) 用书稿版本约束每次提交，写稿只提交候选。暂停或重试会新建任务，复制已完成步骤。双人校验一起提交，一方失败时将成功的一份仅保存在任务中，校验员配置和标识一致时可复用。[A2A 客户端](../src/bin/pipeline/a2a.rs) 每次调用先读取 Agent Card，拒绝跨源接口和重定向，按任务编号轮询和请求取消。[WorkBuddy ACP 客户端](../src/acp.rs) 只接受当前会话的 Agent 文本片段。
 
 ## 一致性约束
 

@@ -24,11 +24,12 @@ impl ApiEditor {
 impl Form {
     pub(super) fn update_choices(&mut self) {
         self.clients.retain(|(k, _)| !k.starts_with("api:"));
-        self.clients.extend(
-            self.profiles
-                .iter()
-                .map(|p| (p.id.clone(), format!("API · {}", p.name))),
-        );
+        self.clients.extend(self.profiles.iter().map(|p| {
+            (
+                p.id.clone(),
+                format!("{} · {}", if p.a2a { "A2A" } else { "API" }, p.name),
+            )
+        }));
         for role in [&self.reviewer, &self.writer, &self.secondary] {
             if role.starts_with("api:") && !self.clients.iter().any(|(k, _)| k == role) {
                 self.clients
@@ -60,15 +61,21 @@ impl Studio {
             let mut remove = false;
             ui.key(api.revision,|ui|{
                 let p=&mut api.draft;
-                ui.text(if p.id.is_empty(){"新增 API"}else{"编辑 API"}).font_semibold().text_size(18);
+                ui.text(if p.a2a{"A2A · 远程 Agent"}else if p.id.is_empty(){"新增 API"}else{"编辑 API"}).font_semibold().text_size(18);
                 ui.text("配置名称");
-                ui.text_input(&mut p.name).w_fill().max_length(32).placeholder("例如  主笔专用、轻量校验");
+                ui.text_input(&mut p.name).aria_label("配置名称").w_fill().max_length(32).placeholder("例如  主笔专用、轻量校验");
+                if p.a2a{
+                    ui.text("Agent Card 地址");
+                    ui.text_input(&mut p.base).aria_label("Agent Card 地址").w_fill().placeholder("https://agent.example.com");
+                    info(ui,"填写服务根地址或 Agent Card 完整地址。支持 A2A 1.0 同源 JSONRPC 和 HTTP+JSON。可先保存再点「发现能力」。");
+                }else{
                 ui.text("接口地址 · Base URL");
                 ui.text_input(&mut p.base).w_fill().placeholder("https://api.example.com/v1");
                 info(ui,"使用 Chat Completions。可填版本目录或完整 /chat/completions 地址。本机服务可用 http://127.0.0.1:端口/v1。");
                 ui.text("默认模型 ID");
                 ui.text_input(&mut p.model).w_fill().placeholder("填写服务商提供的模型标识");
-                ui.text("API Key");
+                }
+                ui.text(if p.a2a{"Bearer Token"}else{"API Key"});
                 let hint=if p.has_key(){"已有密钥，留空保留"}else if p.base.trim_end_matches('/')==GEMINI_BASE{"填写 Google AI Studio 的 Gemini API Key"}else{"无需认证的接口可留空"};
                 ui.text_input(&mut api.key).password().w_fill().placeholder(hint).max_length(4096);
                 if p.has_key(){ui.checkbox(&mut api.clear,"清除已保存的密钥");}
@@ -84,7 +91,7 @@ impl Studio {
                         if !p.id.is_empty()&&ui.button("删除配置").ghost().clicked(){api.confirm=true;}
                         ui.spacer();
                         cancel=ui.button("取消").outline().clicked();
-                        save=ui.button("保存 API").icon(I::Save).primary().clicked();
+                        save=ui.button(if p.a2a{"保存 A2A"}else{"保存 API"}).icon(I::Save).primary().clicked();
                     });
                 }
             });
@@ -102,7 +109,7 @@ impl Studio {
                     if f.writer.is_empty() {
                         f.writer = id;
                     }
-                    self.notice = "API 已保存，可在主笔和校验员中选择".into();
+                    self.notice = "服务已保存，可在分工中选择".into();
                 }
                 if remove {
                     self.registry.remove(&mut f.profiles, &api.draft.id)?;
@@ -121,9 +128,19 @@ impl Studio {
         let mut back = false;
         let mut add = false;
         let mut gemini = false;
+        let mut a2a = false;
         ui.row().w_fill().gap(6).children(|ui| {
-            back = tool(ui, I::ChevronLeft, "返回分工");
+            back = tool(
+                ui,
+                I::ChevronLeft,
+                if f.desk.is_some() {
+                    "返回调度台"
+                } else {
+                    "返回分工"
+                },
+            );
             ui.spacer();
+            a2a = ui.button("添加 A2A").outline().clicked();
             gemini = ui.button("添加 Gemini").outline().clicked();
             add = ui.button("新增 API").primary().icon(I::Plus).clicked();
         });
@@ -131,6 +148,9 @@ impl Studio {
             ui,
             "可为同一家服务保存多套模型和密钥。测试会向所选服务发送示例句，可能消耗少量额度，不发送书稿。",
         );
+        if !f.status.is_empty() {
+            info(ui, &f.status);
+        }
         if f.profiles.is_empty() {
             info(
                 ui,
@@ -159,7 +179,7 @@ impl Studio {
                         });
                         ui.text(format!(
                             "{}   ·   {}",
-                            p.model,
+                            if p.a2a { "A2A 1.0" } else { &p.model },
                             if p.has_key() {
                                 "已存密钥"
                             } else {
@@ -170,12 +190,18 @@ impl Studio {
                         .truncate();
                         info(ui, &p.base);
                         ui.row().gap(6).children(|ui| {
+                            if p.a2a && ui.button("发现能力").small().outline().clicked() {
+                                action = Some(("discover", index));
+                            }
                             for (key, label) in [
                                 ("reviewer", "设为校验员"),
                                 ("writer", "设为主笔"),
                                 ("secondary", "并行校验"),
                                 ("test", "测试"),
                             ] {
+                                if f.desk.is_some() && key != "test" {
+                                    continue;
+                                }
                                 if ui.button(label).small().outline().clicked() {
                                     action = Some((key, index));
                                 }
@@ -183,6 +209,11 @@ impl Studio {
                         });
                     });
             });
+        }
+        if a2a {
+            let mut draft = Profile::default();
+            draft.a2a = true;
+            api.edit(draft);
         }
         if gemini {
             api.edit(Profile::gemini());
@@ -194,8 +225,9 @@ impl Studio {
             let p = &f.profiles[index];
             match op {
                 "edit" => api.edit(p.clone()),
-                "test" => {
-                    let a = json!({"task":"probe","reviewer":{"cli":p.id,"model":""},"writer":{"cli":"","model":""}});
+                "test" | "discover" => {
+                    f.status.clear();
+                    let a = json!({"task":if op=="test"{"probe"}else{"discover"},"reviewer":{"cli":p.id,"model":""},"writer":{"cli":"","model":""}});
                     return self.run_agent(a);
                 }
                 _ => {
@@ -206,7 +238,11 @@ impl Studio {
             }
         }
         if back {
-            self.panel = "本地 Agent";
+            self.panel = if f.desk.is_some() {
+                "调度台"
+            } else {
+                "本地 Agent"
+            };
             self.error.clear();
         }
         Ok(())
@@ -215,7 +251,7 @@ impl Studio {
         a["workspacePath"] = self.state["workspace"]["path"].clone();
         self.error.clear();
         let tx = self.tx.clone();
-        let probe = a["task"] == "probe";
+        let probe = matches!(s(&a["task"]), "probe" | "discover" | "flow");
         self.worker = Some(jobs::launch(
             &self.root,
             &self.scoped(a),

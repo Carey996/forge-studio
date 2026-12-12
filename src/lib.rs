@@ -1,7 +1,9 @@
+mod acp;
 pub mod api;
 pub mod cloud;
 pub mod connect;
 pub mod desktop;
+pub mod flow;
 pub mod local;
 mod materials;
 pub mod mcp;

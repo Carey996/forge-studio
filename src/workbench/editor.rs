@@ -498,6 +498,7 @@ impl Studio {
         let r=ui.column().fill().p(18).gap(14).bg(PAPER).children(|ui|->Result<()>{
             ui.row().w_fill().items_center().children(|ui|{
                 ui.text("Agent 协作").font_semibold().text_size(18);ui.spacer();
+                if ui.button("调度台").small().outline().clicked(){let r=self.show("调度台");self.handle(r);}
                 if icon(ui,I::Refresh,"刷新报告"){let r=self.select_chapter(num(&self.state["chapter"]));self.handle(r);}
             });
             let candidates=list(&self.state["candidates"]);

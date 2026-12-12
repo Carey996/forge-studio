@@ -192,3 +192,54 @@ esac
     assert_eq!(Store::open(&root)?.agent_workspace(2)?, other);
     Ok(())
 }
+
+#[test]
+fn workbuddy_acp_restricts_tools_and_assembles_message_chunks() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().canonicalize()?;
+    let root = home.join("library");
+    support::seed(&root)?;
+    let wd = Store::open(&root)?.agent_workspace(1)?;
+    let cli = home.join("codebuddy");
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+set -eu
+[ "$1" = "--acp" ] && [ "$PWD" = "$EXPECTED" ] || exit 1
+read -r init
+case "$init" in *initialize*) ;; *) exit 2;; esac
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+read -r new
+case "$new" in *session/new*"$EXPECTED"*) ;; *) exit 3;; esac
+echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}'
+read -r req
+case "$req" in *session/prompt*沈砚*) ;; *) exit 4;; esac
+echo '{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{}}'
+read -r permission
+case "$permission" in *cancelled*) ;; *) exit 5;; esac
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"忽略"}}}}'
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"{\"summary\":\"ACP确认\","}}}}'
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\"issues\":[]}"}}}}'
+echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+"#,
+    )?;
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
+    let out = Command::new(env!("CARGO_BIN_EXE_forge-pipeline"))
+        .args(["1", "5", "check"])
+        .env("FORGE_HOME", &root)
+        .env("FORGE_CLI_DIR", &home)
+        .env("EXPECTED", wd)
+        .env("FORGE_REVIEWER_CLI", "codebuddy-acp")
+        .output()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        handle(&root, &json!({"op":"load","chapter":5}))?["post"]
+            .to_string()
+            .contains("ACP确认")
+    );
+    Ok(())
+}

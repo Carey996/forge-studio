@@ -1,4 +1,5 @@
 mod agents;
+mod dispatch;
 mod editor;
 mod materials;
 mod panels;
@@ -72,6 +73,7 @@ struct Form {
     clients: Vec<(String, String)>,
     profiles: Vec<forge_studio::api::Profile>,
     api: agents::ApiEditor,
+    desk: Option<dispatch::Desk>,
     secondary: String,
     secondary_model: String,
     parallel: bool,
@@ -280,7 +282,7 @@ impl Studio {
                 self.docs = Documents::new();
                 self.cloud(json!({"action":"services"}))?;
             }
-            "本地 Agent" | "MCP 接入" => {
+            "本地 Agent" | "调度台" | "MCP 接入" => {
                 let a = local::options(&self.root);
                 f.clients = list(&a["names"])
                     .iter()
@@ -291,7 +293,7 @@ impl Studio {
                     })
                     .map(|v| (v.into(), local::label(v).into()))
                     .collect();
-                if panel == "本地 Agent" {
+                if panel != "MCP 接入" {
                     match self.registry.list() {
                         Ok(profiles) => f.profiles = profiles,
                         Err(e) => self.error = e.to_string(),
@@ -300,7 +302,7 @@ impl Studio {
                 }
                 let pick = |role: &str| {
                     let old = s(&a["saved"][role]["cli"]);
-                    if panel == "本地 Agent" && old.starts_with("api:") {
+                    if panel != "MCP 接入" && old.starts_with("api:") {
                         return old.to_owned();
                     }
                     f.clients
@@ -322,7 +324,7 @@ impl Studio {
                     f.reviewer = "dsh".into();
                     f.review_model = "deepseek-flash".into();
                 }
-                if panel == "本地 Agent" {
+                if panel != "MCP 接入" {
                     f.parallel = a["saved"]["secondary"].is_object();
                     f.secondary = pick("secondary");
                     if a["saved"]["secondary"]["cli"] == f.secondary {
@@ -337,6 +339,13 @@ impl Studio {
                             .unwrap_or_else(|| f.reviewer.clone());
                     }
                     f.update_choices();
+                }
+                if panel == "调度台" {
+                    f.desk = Some(dispatch::Desk::load(
+                        &self.root,
+                        num(&self.state["book"]),
+                        f,
+                    )?);
                 }
                 f.client = f.clients.first().map(|a| a.0.clone()).unwrap_or_default();
                 f.role = "reader".into();
@@ -362,6 +371,16 @@ impl Studio {
                     self.progress = format!("{} {}", s(&v["label"]), s(&v["line"]));
                     if v["done"] == true {
                         self.worker = None;
+                        if v["task"] == "flow"
+                            && v["book"] == self.state["book"]
+                            && self.panel == "调度台"
+                            && let Some(d) = &mut self.form.desk
+                        {
+                            d.refresh(&self.root, num(&self.state["book"]))?;
+                        }
+                        if v["task"] == "discover" {
+                            self.form.status = self.progress.clone();
+                        }
                         if v["success"] == true {
                             self.notice = self.progress.clone();
                         } else {
@@ -467,7 +486,15 @@ impl App for Studio {
             ui.sheet("panel")
                 .title(name)
                 .size(
-                    if matches!(name, "云文档" | "作品资料" | PLANNING | RESEARCH) {
+                    if matches!(
+                        name,
+                        "云文档"
+                            | "作品资料"
+                            | PLANNING
+                            | RESEARCH
+                            | "调度台"
+                            | "Agent 管理 · API 与 A2A"
+                    ) {
                         720
                     } else {
                         600
@@ -616,6 +643,132 @@ mod ui_tests {
         assert!(ui.app.edit.body.contains("远处传来汽笛声。"));
         Ok(())
     }
+    #[test]
+    fn applying_director_suggestion_waits_for_author_before_launching() -> Result<()> {
+        use forge_studio::flow::{Plan, Run, Slot, Stage, Team};
+        let (_dir, mut ui) = editor()?;
+        let mut team = Team::new();
+        team.insert(
+            "researcher".into(),
+            Slot {
+                cli: "gemini".into(),
+                model: "flash".into(),
+            },
+        );
+        let mut r = Run::start(
+            1,
+            5,
+            1,
+            Plan {
+                advise: true,
+                ..Plan::default()
+            },
+            team,
+        )?;
+        r.record(Stage::Direct, "总编".into(), json!({"reason":"先查资料","research":true,"planning":true,"reverse":false,"revise":true,"assign":{"planner":"researcher"}}).to_string(),None);
+        r.status = "done".into();
+        forge_studio::store::Store::open(&ui.app.root)?.checkpoint(&r)?;
+        for action in ["调度台", "任务中心", "查看成果", "应用建议并检查分工"] {
+            ui.click(Role::Button, action);
+            ui.frame();
+        }
+        assert!(ui.app.worker.is_none());
+        assert!(ui.find(Role::Button, "开始执行").is_some());
+        ui.click(Role::Button, "保存工作流");
+        ui.frame();
+        let (plan, team) = forge_studio::store::Store::open(&ui.app.root)?
+            .workflow(1)?
+            .unwrap();
+        assert!(plan.research && plan.planning && plan.revise && !plan.advise);
+        assert!(team["planner"] == team["researcher"]);
+        Ok(())
+    }
+
+    #[test]
+    fn history_opens_research_as_an_unsaved_private_draft() -> Result<()> {
+        use forge_studio::flow::{Plan, Run, Stage};
+        let (_dir, mut ui) = editor()?;
+        let mut r = Run::start(
+            1,
+            5,
+            1,
+            Plan {
+                research: true,
+                ..Plan::default()
+            },
+            Default::default(),
+        )?;
+        r.record(Stage::Research, "调研员".into(), "# 年鉴摘录".into(), None);
+        r.status = "done".into();
+        r.at = 1_797_086_820_000;
+        r.outputs[0].at = r.at;
+        r.note = "调研完成".into();
+        forge_studio::store::Store::open(&ui.app.root)?.checkpoint(&r)?;
+        ui.click(Role::Button, "调度台");
+        ui.frame();
+        ui.click(Role::Button, "任务中心");
+        ui.frame();
+        ui.click(Role::Button, "查看成果");
+        ui.frame();
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            ui.assert_snapshot("dispatch-history");
+        }
+        ui.click(Role::Button, "转为个人文档草稿");
+        ui.frame();
+        assert_eq!(ui.app.panel, RESEARCH);
+        assert!(ui.app.unsaved_material());
+        assert_eq!(ui.app.state["materials"], json!([]));
+        ui.click(Role::Button, "保存文档");
+        ui.frame();
+        assert_eq!(ui.app.state["materials"][0]["shared"], false);
+        assert_eq!(
+            ui.app.request(json!({"op":"material","id":1}))?["body"],
+            "# 年鉴摘录"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn opens_dispatch_and_registers_a2a_without_a_model() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        ui.resize(1050, 680);
+        ui.click(Role::Button, "调度台");
+        ui.frame();
+        assert!(ui.find(Role::Button, "任务中心").is_some());
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            ui.assert_snapshot("dispatch");
+        }
+        ui.click(Role::Button, "角色分工");
+        ui.frame();
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            ui.assert_snapshot("dispatch-team");
+        }
+        ui.click(Role::Button, "保存工作流");
+        ui.frame();
+        assert!(
+            forge_studio::store::Store::open(&ui.app.root)?
+                .workflow(1)?
+                .is_some()
+        );
+        ui.click(Role::Button, "Agent 管理");
+        ui.frame();
+        ui.click(Role::Button, "添加 A2A");
+        ui.frame();
+        ui.click(Role::TextInput, "配置名称");
+        ui.type_text("远程编辑");
+        ui.click(Role::TextInput, "Agent Card 地址");
+        ui.type_text("http://localhost:9000");
+        ui.click(Role::Button, "保存 A2A");
+        ui.frame();
+        assert_eq!(ui.app.registry.list()?.len(), 1);
+        ui.click(Role::Button, "返回调度台");
+        ui.frame();
+        ui.click(Role::Button, "任务中心");
+        ui.frame();
+        assert!(ui.find(Role::Button, "工作流").is_some());
+        Ok(())
+    }
+
     #[test]
     fn presets_only_change_the_reviewer_and_can_be_saved_without_inference() -> Result<()> {
         let (_dir, mut ui) = editor()?;

@@ -17,6 +17,9 @@ pub const CLIENTS: &[(&str, &str)] = &[
 ];
 
 pub fn label(cli: &str) -> &str {
+    if cli == "codebuddy-acp" {
+        return "WorkBuddy · ACP";
+    }
     CLIENTS
         .iter()
         .find(|c| c.0 == cli)
@@ -43,6 +46,11 @@ pub fn client_command(path: impl AsRef<std::path::Path>) -> Command {
 }
 
 pub fn executable(cli: &str) -> Option<PathBuf> {
+    let cli = if cli == "codebuddy-acp" {
+        "codebuddy"
+    } else {
+        cli
+    };
     if !CLIENTS.iter().any(|c| c.0 == cli) {
         return None;
     }
@@ -111,6 +119,7 @@ pub fn options(root: &Path) -> Value {
     let names: Vec<_> = CLIENTS
         .iter()
         .map(|c| c.0)
+        .chain(["codebuddy-acp"])
         .filter(|s| executable(s).is_some())
         .collect();
     let path = root.join(".agents.json");
@@ -304,8 +313,11 @@ pub fn ask(cli: &str, model: &str, workspace: Option<&Path>, prompt: &str) -> Re
         .env_remove("FORGE_WRITER_KEY")
         .env_remove("FORGE_REVIEWER_KEY")
         .env_remove("FORGE_SECONDARY_KEY")
+        .env_remove("FORGE_STOP_FILE")
+        .env_remove("FORGE_FLOW_PIPE")
         .env_remove("FORGE_API_PIPE");
     match cli {
+        "codebuddy-acp" => return crate::acp::ask(&mut command, cwd, model, prompt),
         "codex" => {
             command.args([
                 "exec",

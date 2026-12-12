@@ -49,6 +49,15 @@ impl Library {
     fn dirty(&self) -> bool {
         self.entry.as_ref().is_some_and(|e| e.dirty)
     }
+    pub(super) fn generated(&mut self, title: String, body: String) {
+        self.insert(Entry {
+            title,
+            body,
+            kind: self.category(),
+            dirty: true,
+            ..Default::default()
+        });
+    }
     fn insert(&mut self, e: Entry) {
         self.generation += 1;
         self.entry = Some(e);

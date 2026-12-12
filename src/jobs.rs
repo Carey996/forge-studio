@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use forge_studio::{
     api::{Profile, Routes, valid_model},
+    flow::{Plan, ROLES, Run, Team},
     local::{executable, validate},
     store::Store,
 };
@@ -18,10 +19,11 @@ use std::{
 };
 pub type Cancel = Arc<AtomicBool>;
 
-fn roles(a: &Value) -> impl Iterator<Item = &'static str> {
+fn roles(a: &Value) -> Vec<&'static str> {
     ["reviewer", "secondary", "writer"]
         .into_iter()
-        .filter(move |role| *role != "secondary" || !a["secondary"].is_null())
+        .filter(|role| *role != "secondary" || !a["secondary"].is_null())
+        .collect()
 }
 fn profile<'a>(profiles: &'a [Profile], id: &str) -> Result<&'a Profile> {
     profiles
@@ -30,19 +32,27 @@ fn profile<'a>(profiles: &'a [Profile], id: &str) -> Result<&'a Profile> {
         .context("所选 API 已移除，请重新选择")
 }
 pub fn settings(a: &Value, profiles: &[Profile]) -> Result<Value> {
+    settings_for(a, profiles, &roles(a))
+}
+fn settings_for(a: &Value, profiles: &[Profile], roles: &[&str]) -> Result<Value> {
     let mut saved = json!({});
     let mut primary = None;
-    for role in roles(a) {
+    for &role in roles {
         let cli = a[role]["cli"].as_str().context("缺少客户端")?;
         let model = a[role]["model"].as_str().context("缺少模型")?;
         saved[role] = json!({"cli":cli,"model":model});
-        if role == "writer" && a["task"] != "generate" && a["task"] != "save" {
+        if role == "writer" && a["task"] != "flow" && a["task"] != "generate" && a["task"] != "save"
+        {
             continue;
         }
         let effective = if cli.starts_with("api:") {
             let p = profile(profiles, cli)?;
             let id = p.effective_model(model);
-            valid_model(id)?;
+            if !p.a2a {
+                valid_model(id)?;
+            } else {
+                ensure!(model.is_empty(), "A2A 服务使用远端模型，请清空模型 ID");
+            }
             id
         } else {
             ensure!(
@@ -73,7 +83,10 @@ pub fn launch(
 ) -> Result<Cancel> {
     let task = a["task"].as_str().context("未选择任务")?;
     ensure!(
-        matches!(task, "generate" | "check" | "pre" | "retry" | "probe"),
+        matches!(
+            task,
+            "generate" | "check" | "pre" | "retry" | "probe" | "discover" | "flow"
+        ),
         "未知任务"
     );
     let id = a["book"].as_u64().context("缺少作品")?;
@@ -82,9 +95,28 @@ pub fn launch(
     let b = s.read(id)?;
     b.chapter(n as usize)?;
     b.expect(a["epoch"].as_u64().context("缺少版本")?)?;
-    let external = task != "probe"
-        && roles(a).any(|role| {
-            (role != "writer" || task == "generate")
+    let run = if task == "flow" {
+        let plan: Plan = serde_json::from_value(a["flow"].clone())?;
+        let mut team = Team::new();
+        for (role, _) in ROLES {
+            if !a[role].is_null() {
+                team.insert(role.into(), serde_json::from_value(a[role].clone())?);
+            }
+        }
+        let mut run = Run::start(id, n as usize, b.epoch, plan, team)?;
+        if let Some(prior) = a["resume"].as_str() {
+            run.resume(s.task(id, prior)?)?;
+        }
+        Some(run)
+    } else {
+        None
+    };
+    let active = run
+        .as_ref()
+        .map_or_else(|| roles(a), |r| r.plan.roles(r.outputs.len()));
+    let external = !matches!(task, "probe" | "discover")
+        && active.iter().any(|&role| {
+            (role != "writer" || matches!(task, "generate" | "flow"))
                 && a[role]["cli"]
                     .as_str()
                     .is_some_and(|v| !v.starts_with("api:"))
@@ -131,18 +163,30 @@ pub fn launch(
         );
     }
     drop(s);
-    let saved = settings(a, profiles)?;
+    let saved = if run.is_some() {
+        settings_for(a, profiles, &active)?
+    } else {
+        settings(a, profiles)?
+    };
     let mut routes = Routes::new();
     // Never inherit credentials or a stray second reviewer from a parent shell.
     cmd.env_remove("FORGE_API_PIPE")
+        .env_remove("FORGE_FLOW_PIPE")
         .env_remove("FORGE_PARALLEL");
-    for role in ["WRITER", "REVIEWER", "SECONDARY"] {
+    for role in [
+        "WRITER",
+        "REVIEWER",
+        "SECONDARY",
+        "RESEARCHER",
+        "PLANNER",
+        "DIRECTOR",
+    ] {
         for field in ["CLI", "MODEL", "BASE", "KEY"] {
             cmd.env_remove(format!("FORGE_{role}_{field}"));
         }
     }
-    for role in roles(a) {
-        if role == "writer" && task != "generate" {
+    for role in active {
+        if role == "writer" && !matches!(task, "generate" | "flow") {
             continue;
         }
         let cli = saved[role]["cli"].as_str().unwrap();
@@ -158,20 +202,31 @@ pub fn launch(
                 .env(format!("FORGE_{key}_MODEL"), model);
         }
     }
-    if !routes.is_empty() {
+    if run.is_some() {
+        cmd.env("FORGE_FLOW_PIPE", "1").stdin(Stdio::piped());
+    } else if !routes.is_empty() {
         cmd.env("FORGE_API_PIPE", "1").stdin(Stdio::piped());
     }
     // Recheck after a possible Keychain prompt, without holding the book lock during it.
-    if task != "probe" {
+    if !matches!(task, "probe" | "discover") {
         let store = Store::open(root)?;
         store.read(id)?.expect(b.epoch)?;
-        forge_studio::local::save_options(&store.root, &saved)?;
+        if let Some(r) = &run {
+            if !r.plan.advise && r.outputs.is_empty() {
+                store.save_workflow(id, &r.plan, &r.team)?;
+            }
+        } else {
+            forge_studio::local::save_options(&store.root, &saved)?;
+        }
     }
     let label = if task == "probe" {
         "校验员测试".to_string()
     } else {
         format!("《{}》第 {n} 章", b.name)
     };
+    let stop_dir = tempfile::tempdir()?;
+    let remote = routes.values().any(|r| r.a2a);
+    cmd.env("FORGE_STOP_FILE", stop_dir.path().join("stop"));
     let mut child = cmd.spawn().context("请构建并安装 forge-pipeline")?;
     #[cfg(windows)]
     let job = {
@@ -190,8 +245,12 @@ pub fn launch(
         unsafe { OwnedHandle::from_raw_handle(raw) }
     };
     if let Some(mut input) = child.stdin.take()
-        && let Err(error) = serde_json::to_writer(&mut input, &routes)
-            .and_then(|_| input.flush().map_err(serde_json::Error::io))
+        && let Err(error) = (if let Some(run) = &run {
+            serde_json::to_writer(&mut input, &(&routes, run))
+        } else {
+            serde_json::to_writer(&mut input, &routes)
+        })
+        .and_then(|_| input.flush().map_err(serde_json::Error::io))
     {
         let _ = child.kill();
         let _ = child.wait();
@@ -212,12 +271,29 @@ pub fn launch(
         }
         last
     });
+    let root = root.to_owned();
     let task = task.to_owned();
     thread::spawn(move || {
         let start = Instant::now();
         let mut success = false;
+        let mut stopping = None;
         let message = loop {
             if flag.load(Ordering::Relaxed) || start.elapsed() > Duration::from_secs(900) {
+                if remote {
+                    let since = stopping.get_or_insert_with(|| {
+                        let _ = std::fs::write(stop_dir.path().join("stop"), b"");
+                        Instant::now()
+                    });
+                    if since.elapsed() < Duration::from_secs(4)
+                        && child.try_wait().ok().flatten().is_none()
+                    {
+                        thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    if child.try_wait().ok().flatten().is_some() {
+                        break None;
+                    }
+                }
                 // The worker owns this process group, including CLI descendants.
                 #[cfg(windows)]
                 {
@@ -237,7 +313,14 @@ pub fn launch(
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }
                 let _ = child.wait();
-                break Some("已停止或超时".to_owned());
+                break Some(
+                    if remote {
+                        "已停止或超时，远端取消未确认"
+                    } else {
+                        "已停止或超时"
+                    }
+                    .to_owned(),
+                );
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -255,6 +338,30 @@ pub fn launch(
             }
         };
         let last = reader.join().unwrap_or_default();
+        let message = if task == "discover" { None } else { message };
+        if let Some(mut run) = run {
+            if let Ok(store) = Store::open(&root) {
+                if let Ok(r) = store.task(id, &run.id) {
+                    run = r;
+                }
+                if run.status == "running" {
+                    run.status = if flag.load(Ordering::Relaxed) {
+                        "stopped"
+                    } else {
+                        "failed"
+                    }
+                    .into();
+                    run.note = message.unwrap_or(last);
+                    if let Err(e) = store.checkpoint(&run) {
+                        run.note = format!("任务记录保存失败 · {e}");
+                    }
+                }
+            }
+            proxy(
+                json!({"done":true,"success":success,"line":run.note,"status":run.status,"run":run.id,"book":id,"task":"flow"}),
+            );
+            return;
+        }
         proxy(json!({"done":true,"success":success,"line":message.unwrap_or(last),"task":task}));
     });
     Ok(cancelled)

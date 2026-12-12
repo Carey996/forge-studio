@@ -75,7 +75,7 @@ impl Studio {
             info(ui, "正在处理，请稍候…");
             return Ok(());
         }
-        if self.worker.is_some() && matches!(self.panel, "本地 Agent" | "内置 Agent · API 管理")
+        if self.worker.is_some() && matches!(self.panel, "本地 Agent" | "Agent 管理 · API 与 A2A")
         {
             info(ui, &self.progress);
             if ui.button("停止测试").danger().clicked()
@@ -158,7 +158,8 @@ impl Studio {
                 }
                 "投稿"=>self.publish(ui)?,
                 "本地 Agent"=>self.agents(ui)?,
-                "内置 Agent · API 管理"=>self.api_manager(ui)?,
+                "调度台"=>self.dispatch(ui)?,
+                "Agent 管理 · API 与 A2A"=>self.api_manager(ui)?,
                 "MCP 接入"=>self.mcp(ui)?,
                 "云文档"=>self.service_ui(ui)?,
                 _=>()
@@ -229,12 +230,12 @@ impl Studio {
         let f = &mut self.form;
         let manage = ui.row().w_fill().items_center().gap(8).children(|ui| {
             ui.text("内置 Agent").font_semibold().text_size(17);
-            ui.text(format!("{} 个 API", f.profiles.len())).muted();
+            ui.text(format!("{} 个服务", f.profiles.len())).muted();
             ui.spacer();
             ui.button("管理 API").icon(I::Settings).outline().clicked()
         });
         if manage {
-            self.panel = "内置 Agent · API 管理";
+            self.panel = "Agent 管理 · API 与 A2A";
             self.error.clear();
             return Ok(());
         }
@@ -319,11 +320,13 @@ impl Studio {
                 if ui.select(cli, &f.clients).w(198).changed() {
                     model.clear();
                 }
-                let hint = f
-                    .profiles
-                    .iter()
-                    .find(|p| p.id == *cli)
-                    .map(|p| format!("默认 {} · 可覆盖", p.model));
+                let profile = f.profiles.iter().find(|p| p.id == *cli);
+                if profile.is_some_and(|p| p.a2a) {
+                    model.clear();
+                    ui.text("由远端 Agent 选择模型").muted();
+                    return;
+                }
+                let hint = profile.map(|p| format!("默认 {} · 可覆盖", p.model));
                 ui.text_input(model)
                     .w_fill()
                     .placeholder(if let Some(h) = hint.as_deref() {

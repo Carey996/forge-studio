@@ -20,6 +20,8 @@ fn account(endpoint: &str, reference: &str) -> String {
 pub type Routes = BTreeMap<String, Route>;
 #[derive(Serialize, Deserialize)]
 pub struct Route {
+    #[serde(default)]
+    pub a2a: bool,
     pub name: String,
     pub endpoint: String,
     pub model: String,
@@ -28,6 +30,8 @@ pub struct Route {
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Profile {
+    #[serde(default)]
+    pub a2a: bool,
     pub id: String,
     pub name: String,
     pub base: String,
@@ -35,13 +39,13 @@ pub struct Profile {
     credential: Option<String>,
 }
 
-pub fn endpoint(raw: &str) -> Result<String> {
+pub fn service_url(raw: &str) -> Result<Url> {
     let input = raw.trim();
     ensure!(
         !input.is_empty() && !input.contains(['\r', '\n', '\t', '\\']),
         "请填写有效的接口地址"
     );
-    let mut url = Url::parse(input).context("接口地址无效，请包含 https://")?;
+    let url = Url::parse(input).context("接口地址无效，请包含 https://")?;
     ensure!(
         url.host().is_some()
             && (url.scheme() == "https"
@@ -56,6 +60,11 @@ pub fn endpoint(raw: &str) -> Result<String> {
             && url.fragment().is_none(),
         "请勿在地址中填写账号、密钥、查询参数或片段"
     );
+    Ok(url)
+}
+
+pub fn endpoint(raw: &str) -> Result<String> {
+    let mut url = service_url(raw)?;
     let path = url.path().trim_end_matches('/');
     let path = if path.is_empty() { "/v1" } else { path };
     let full = if path.ends_with("/chat/completions") {
@@ -78,6 +87,24 @@ pub fn valid_model(model: &str) -> Result<()> {
 }
 
 impl Profile {
+    fn address(&self) -> Result<String> {
+        if !self.a2a {
+            return endpoint(&self.base);
+        }
+        let mut url = service_url(&self.base)?;
+        if url.path() == "/" {
+            url.set_path("/.well-known/agent-card.json");
+        }
+        Ok(url.into())
+    }
+    fn key_address(&self) -> Result<String> {
+        let address = self.address()?;
+        Ok(if self.a2a {
+            format!("a2a:{address}")
+        } else {
+            address
+        })
+    }
     pub fn gemini() -> Self {
         Self {
             name: "Gemini Flash-Lite".into(),
@@ -89,7 +116,7 @@ impl Profile {
     fn key_account(&self) -> Result<Option<String>> {
         self.credential
             .as_ref()
-            .map(|id| Ok(account(&endpoint(&self.base)?, id)))
+            .map(|id| Ok(account(&self.key_address()?, id)))
             .transpose()
     }
     pub fn has_key(&self) -> bool {
@@ -103,17 +130,20 @@ impl Profile {
         }
     }
     pub fn resolve(&self, model: &str) -> Result<Route> {
-        let endpoint = endpoint(&self.base)?;
+        let endpoint = self.address()?;
         let model = self.effective_model(model);
-        valid_model(model)?;
+        if !self.a2a {
+            valid_model(model)?;
+        }
         let key = match &self.credential {
             Some(id) => String::from_utf8(
-                passwords::get_generic_password(SERVICE, &account(&endpoint, id))
+                passwords::get_generic_password(SERVICE, &account(&self.key_address()?, id))
                     .context("无法读取系统凭据库，请允许访问或重新保存 API 密钥")?,
             )?,
             None => String::new(),
         };
         Ok(Route {
+            a2a: self.a2a,
             name: self.name.clone(),
             endpoint,
             model: model.into(),
@@ -177,8 +207,12 @@ impl Registry {
                 .any(|p| p.name == draft.name && p.id != draft.id),
             "配置名称已存在"
         );
-        valid_model(&draft.model)?;
-        let address = endpoint(&draft.base)?;
+        if draft.a2a {
+            draft.model.clear();
+        } else {
+            valid_model(&draft.model)?;
+        }
+        let address = draft.key_address()?;
         let key = key.trim();
         ensure!(
             key.len() <= 4096 && key.bytes().all(|b| b.is_ascii_graphic()),
@@ -214,7 +248,7 @@ impl Registry {
                 && p.has_key()
             {
                 ensure!(
-                    endpoint(&p.base)? == address,
+                    p.key_address()? == address,
                     "地址变更后须重新输入密钥或勾选清除密钥"
                 );
             }
