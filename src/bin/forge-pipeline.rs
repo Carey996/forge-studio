@@ -17,6 +17,8 @@ use std::{
 
 #[path = "pipeline/a2a.rs"]
 mod a2a;
+#[path = "pipeline/models.rs"]
+mod models;
 #[path = "pipeline/workflow.rs"]
 mod workflow;
 fn stopped() -> bool {
@@ -298,7 +300,11 @@ impl Reviewers {
 }
 
 fn main() -> Result<()> {
-    let mut args = env::args().skip(1);
+    let mut args = env::args().skip(1).peekable();
+    if args.peek().is_some_and(|s| s == "models") {
+        args.next();
+        return models::list(&args.next().context("缺少客户端")?);
+    }
     let book: u64 = args
         .next()
         .context("用法 forge-pipeline 作品编号 章号")?

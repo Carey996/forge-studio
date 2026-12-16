@@ -203,7 +203,17 @@ fn answer(cli: &str, ok: bool, stdout: &[u8], stderr: &[u8]) -> Result<String> {
     let text = std::str::from_utf8(stdout).context("客户端输出编码异常")?;
     // CodeBuddy's JSON format may include user messages and memory. Only accept the final result.
     let parsed = if matches!(cli, "codebuddy" | "gemini") {
-        serde_json::from_slice::<Value>(stdout).ok()
+        let mut body = text.trim_start_matches('\u{feff}').trim_start();
+        // Discard startup notices only. Never scan the transcript for a successful event.
+        if cli == "codebuddy" {
+            while body.starts_with("Warning:") || body.starts_with("Note:") {
+                let Some((_, rest)) = body.split_once('\n') else {
+                    break;
+                };
+                body = rest.trim_start();
+            }
+        }
+        serde_json::from_str::<Value>(body).ok()
     } else {
         None
     };
@@ -229,25 +239,91 @@ fn answer(cli: &str, ok: bool, stdout: &[u8], stderr: &[u8]) -> Result<String> {
         Some(text)
     };
     if !ok || value.is_none() {
-        let details = format!(
-            "{} {}",
-            result
-                .and_then(|v| if cli == "gemini" {
-                    v["error"]["message"].as_str()
-                } else {
-                    v["result"].as_str()
-                })
-                .unwrap_or_default(),
-            String::from_utf8_lossy(stderr)
-        )
-        .to_lowercase();
+        let mut details = String::from_utf8_lossy(stderr).to_lowercase();
+        if let Some(event) = result {
+            for field in ["subtype", "result", "errors", "error", "message", "code"] {
+                if let Some(v) = event.get(field) {
+                    details.push(' ');
+                    details.push_str(&v.to_string().to_lowercase());
+                }
+            }
+        } else if !ok || cli == "codebuddy" {
+            details.push_str(&text.to_lowercase());
+        }
         let contains = |words: &[&str]| words.iter().any(|w| details.contains(w));
+        if contains(&[
+            "node: no such file",
+            "node: command not found",
+            "cannot find module",
+            "err_module_not_found",
+        ]) {
+            bail!("{} 缺少 Node.js 或客户端组件，请检查安装和路径", label(cli));
+        }
+        if contains(&["error_max_turns", "max turns reached", "max_turns_exceeded"]) {
+            bail!(
+                "{} 在限定轮次内未完成，请检查客户端规则或改用其他校验员",
+                label(cli)
+            );
+        }
+        if contains(&[
+            "context_length_exceeded",
+            "context window",
+            "input too long",
+            "prompt is too long",
+            "too many tokens",
+            "上下文过长",
+        ]) {
+            bail!(
+                "{} 上下文超限，请减少共享资料或换用长上下文模型",
+                label(cli)
+            );
+        }
+        if contains(&[
+            "model_not_found",
+            "invalid_model",
+            "invalid model",
+            "unknown model",
+            "unsupported model",
+            "model not found",
+            "模型不存在",
+            "模型不可用",
+        ]) {
+            bail!(
+                "{} 模型不可用，请点「选模型」重新选择或清空模型 ID",
+                label(cli)
+            );
+        }
+        if contains(&[
+            "econnreset",
+            "enotfound",
+            "etimedout",
+            "econnrefused",
+            "fetch failed",
+            "network error",
+            "socket hang up",
+            "connection timed out",
+        ]) {
+            bail!("{} 网络连接失败，请检查网络和代理设置", label(cli));
+        }
+        if contains(&[
+            "operation not permitted",
+            "permission denied",
+            "eacces",
+            "workspace not trusted",
+            "untrusted directory",
+        ]) {
+            bail!(
+                "{} 访问被拒绝，请检查工作区权限及客户端信任设置",
+                label(cli)
+            );
+        }
         if contains(&[
             "insufficient",
             "quota",
             "resource_exhausted",
-            "429",
-            "402",
+            "http 429",
+            "too many requests",
+            "http 402",
             "积分不足",
             "余额不足",
             "额度不足",
@@ -264,7 +340,7 @@ fn answer(cli: &str, ok: bool, stdout: &[u8], stderr: &[u8]) -> Result<String> {
             "gemini_api_key",
             "/login",
             "unauthorized",
-            "401",
+            "http 401",
             "未登录",
             "凭据",
             "credential",
@@ -282,10 +358,19 @@ fn answer(cli: &str, ok: bool, stdout: &[u8], stderr: &[u8]) -> Result<String> {
             }
             bail!("{} 未完成授权，请检查客户端登录和模型凭据", label(cli));
         }
-        bail!(
-            "{} 运行失败或输出无效，请检查模型名、客户端版本及授权",
-            label(cli)
-        );
+        if cli == "codebuddy" {
+            let reason = if text.trim().is_empty() {
+                "未返回内容"
+            } else if parsed.is_none() {
+                "未返回有效 JSON"
+            } else if result.is_some_and(|v| v["is_error"] == true) {
+                "客户端报告执行错误"
+            } else {
+                "缺少最终成功结果"
+            };
+            bail!("WorkBuddy Code {reason}。请先测试校验员，或用 WorkBuddy · ACP 运行");
+        }
+        bail!("{} 未正常完成，请检查客户端和服务状态", label(cli));
     }
     let answer = value.unwrap_or_default().trim();
     ensure!(!answer.is_empty(), "{cli} 没有输出");
@@ -447,7 +532,14 @@ priority = 999
         (sender.join(), out)
     });
     let out = out?;
-    let text = answer(cli, out.status.success(), &out.stdout, &out.stderr)?;
+    let text = answer(cli, out.status.success(), &out.stdout, &out.stderr).map_err(|e| {
+        let model = if model.is_empty() { "默认" } else { model };
+        let code = out
+            .status
+            .code()
+            .map_or_else(|| "进程中断".into(), |n| format!("退出码 {n}"));
+        anyhow::anyhow!("{e}（模型 {model}，{code}）")
+    })?;
     send.map_err(|_| anyhow::anyhow!("写入客户端失败"))??;
     Ok(text)
 }
@@ -497,6 +589,11 @@ mod tests {
         let result =
             json!({"type":"result","is_error":false,"subtype":"success","result":"只有正文"});
         let transcript = json!([{"role":"user","content":"原始提示"},result]);
+        let with_notice = format!("Warning: client update available\n{transcript}\n");
+        assert_eq!(
+            answer("codebuddy", true, with_notice.as_bytes(), b"").unwrap(),
+            "只有正文"
+        );
         for v in [result.clone(), transcript] {
             assert_eq!(
                 answer("codebuddy", true, &serde_json::to_vec(&v).unwrap(), b"").unwrap(),
@@ -526,6 +623,22 @@ mod tests {
                 .to_string()
                 .contains("/login")
         );
+    }
+    #[test]
+    fn workbuddy_classifies_failures_without_exposing_private_text() {
+        for (msg, hint) in [
+            ("model_not_found", "模型不可用"),
+            ("context_length_exceeded", "上下文"),
+            ("error_max_turns", "轮次"),
+            ("ECONNRESET", "网络"),
+            ("node: No such file or directory", "Node.js"),
+        ] {
+            let result = json!({"type":"result","is_error":true,"subtype":msg,"result":"private"});
+            let err = answer("codebuddy", false, result.to_string().as_bytes(), b"")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(hint) && !err.contains("private"), "{err}");
+        }
     }
     #[test]
     fn dsh_overlays_only_an_explicit_model() {

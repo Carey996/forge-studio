@@ -75,6 +75,22 @@
 - 已安装支持 `--acp` 的 WorkBuddy Code 并登录后，可在角色下拉框选择「WorkBuddy · ACP」。它在当前作品工作区建立独立的 [ACP](https://agentclientprotocol.com/protocol/initialization) 文本会话，拒绝工具授权请求。普通 WorkBuddy Code、DSH 等 CLI 仍可单独选择。
 - 运行前请确认所选服务可信。被调用的服务可收到任务要求、章节上下文、设定、供 Agent 使用的资料和相关上游成果。远程服务自行决定能否检索公开资料，请核实来源。调度不会自动开放本机 MCP、同步云文档或发布作品。
 
+## 为每个角色选择模型
+
+在「本地 Agent」或「调度台 → 角色分工」中选好客户端，点击右侧「选模型」，搜索并点击模型 ID 即可填入当前角色。点击「返回配置」保留原值。选择后可以先测试校验员，再保存分工或工作流。列表只在点击时获取，不发送章节、细纲和资料。测试校验员会发送示例句，可能产生费用。
+
+| 来源 | 列表范围 |
+| --- | --- |
+| WorkBuddy Code、WorkBuddy · ACP | 当前安装的 CodeBuddy CLI 列出的模型，两种接入共用 |
+| Gemini CLI、Claude Code | Gemini 的模型列表和 Claude Code 初始化时返回的选项 |
+| Codex | 本机模型缓存中可见的条目，缓存可能滞后 |
+| DSH | headless 配置架构中声明的官方 DeepSeek 模型，自定义供应商可填 `provider/model` |
+| Ollama | `ollama list` 返回的模型，需指定已安装的模型名 |
+| OpenAI 兼容 API | 填好地址和密钥后即可在编辑页获取，也可在角色分工中覆盖。会向所填接口请求同一版本路径下的 `/models` |
+| A2A | 由远端 Agent 选择模型，在「Agent 管理」查看其能力 |
+
+列表不保证账号权限、剩余额度或模型适合校验。服务没有列出某个自定义模型时仍可手动输入。预检失败时，先核对错误中的模型 ID 和客户端状态。WorkBuddy 的启动提示、登录、网络、权限、轮次限制与输出格式问题会分别处理。错误提示不会展示原始客户端日志。
+
 ## 使用内置 Agent 和多套 API
 
 打开「本地 Agent」→「管理 API」→「新增 API」。内置 Agent 使用 OpenAI 兼容的 Chat Completions 协议。可以给同一服务的不同模型分别起名，也可以接入多家服务。使用内置接口无需安装外部 CLI 或注册 MCP。
@@ -107,7 +123,7 @@ npm install --prefix "$HOME/Library/Application Support/Forge Studio/clients/gem
 「快速选择校验员」只改校验员，主笔保持不变。初次使用且检测到 DSH 时预选 Flash。点「保存分工」可保存角色配置，不调用模型。「测试校验员」会向每位选中的校验员发出一次示例请求，检查登录、模型路由与报告格式，可能消耗额度，不会将书库正文放入测试请求，也不写入报告。测试通过不代表能够识别所有矛盾。
 
 - **DSH** 使用 [headless 命令](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cli-help.md)，自动查找 DeepSeek Harness.app 内置的 dsh。模型留空沿用 headless 配置。Flash 预设传入 `deepseek-official/deepseek-flash`，需要对应的凭据和可用额度。也可以填已在 headless 配置过的 `provider/model`。单次临时补丁关闭内置文件、终端、网络和子任务工具，使用只读权限。自定义插件和 DSH 自身的会话留存由其配置决定。
-- **WorkBuddy Code** 使用腾讯的 [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/quickstart)。点「登录 WorkBuddy Code」打开终端，按提示用原账号登录，必要时输入 `/login`。按 [腾讯国内个人版说明](https://www.codebuddy.cn/docs/workbuddy/Pricing)，WorkBuddy 与 WorkBuddy Code 同账号共享积分。快捷选项使用 `fast-model`，可更换该账号支持的模型。积分消耗以客户端为准。CLI 禁用内置工具、外部 MCP 和会话持久化，仅读取最终成功结果。
+- **WorkBuddy Code** 使用腾讯的 [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/quickstart)。点「登录 WorkBuddy Code」打开终端，按提示用原账号登录，必要时输入 `/login`。按 [腾讯国内个人版说明](https://www.codebuddy.cn/docs/workbuddy/Pricing)，WorkBuddy 与 WorkBuddy Code 同账号共享积分。快捷选项使用客户端默认模型。旧分工中的 `fast-model` 会保留，可通过「选模型」替换。积分消耗以客户端为准。CLI 禁用内置工具、外部 MCP 和会话持久化，仅读取最终成功结果。
 - **Ollama** 要离线使用，请选本机已经下载的模型。叙炉不检测远程服务价格或自动更换客户端。
 - 只查正文或只查细纲时仅调用校验员。完整任务先调用低成本校验员预检，通过后用高质量主笔生成一份候选稿，再由校验员复核。两种角色可用不同的客户端或同一客户端的不同模型。请按自己的套餐选择，程序不会查询价格。模型名留空使用客户端默认模型，Ollama 需填已安装的模型名。
 - 正文复核失败不会丢失候选稿。在「候选稿」中选择「复核」可只重试最后一步。已有硬冲突不会因又一份通过报告自动解除。写前和写后均无硬冲突时，作者才能采纳，再单独确认定稿。

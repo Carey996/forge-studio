@@ -2,6 +2,7 @@ mod agents;
 mod dispatch;
 mod editor;
 mod materials;
+mod models;
 mod panels;
 mod preparation;
 mod services;
@@ -73,6 +74,7 @@ struct Form {
     clients: Vec<(String, String)>,
     profiles: Vec<forge_studio::api::Profile>,
     api: agents::ApiEditor,
+    picker: Option<models::Picker>,
     desk: Option<dispatch::Desk>,
     secondary: String,
     secondary_model: String,
@@ -788,9 +790,9 @@ mod ui_tests {
         assert_eq!(ui.app.form.reviewer, "gemini");
         assert_eq!(ui.app.form.review_model, "flash");
         assert!(ui.find(Role::Button, "登录 Gemini CLI").is_some());
-        ui.click(Role::Button, "WorkBuddy · 快速模型");
+        ui.click(Role::Button, "WorkBuddy · 默认");
         ui.frame();
-        assert_eq!(ui.app.form.review_model, "fast-model");
+        assert!(ui.app.form.review_model.is_empty());
         assert_eq!(ui.app.form.writer_model, "writer");
         if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
             ui.assert_snapshot("agents");
@@ -810,6 +812,50 @@ mod ui_tests {
         assert!(ui.app.worker.is_none());
         Ok(())
     }
+    #[test]
+    fn selecting_a_model_only_updates_the_requested_role() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        ui.resize(1050, 680);
+        ui.click(Role::Button, "本地 Agent");
+        ui.app.form.clients = vec![("codebuddy".into(), "WorkBuddy Code".into())];
+        ui.app.form.reviewer = "codebuddy".into();
+        ui.app.form.writer = "codebuddy".into();
+        ui.app.form.writer_model = "writer".into();
+        ui.app.form.review_model = "fast-model".into();
+        ui.frame();
+        assert_eq!(
+            ui.all(Role::Button)
+                .iter()
+                .filter(|b| b.name() == Some("选模型"))
+                .count(),
+            2
+        );
+        ui.app.form.picker = Some(models::Picker::fixture("reviewer"));
+        ui.frame();
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            ui.assert_snapshot("model-picker");
+        }
+        ui.click(Role::TextInput, "搜索模型");
+        ui.type_text("free");
+        ui.frame();
+        assert!(ui.find(Role::Button, "hy4std").is_none());
+        ui.click(Role::Button, "hy4flash-free");
+        ui.frame();
+        assert_eq!(ui.app.form.review_model, "hy4flash-free");
+        assert_eq!(ui.app.form.writer_model, "writer");
+        assert!(ui.app.worker.is_none());
+        ui.app.show("调度台")?;
+        ui.app.form.picker = Some(models::Picker::fixture("researcher"));
+        ui.frame();
+        ui.click(Role::Button, "hy4std");
+        ui.frame();
+        assert_eq!(
+            ui.app.form.desk.as_ref().unwrap().team["researcher"].model,
+            "hy4std"
+        );
+        Ok(())
+    }
+
     #[test]
     fn material_sheet_persists_and_guards_unsaved_edits() -> Result<()> {
         let (_dir, mut ui) = editor()?;

@@ -3,7 +3,7 @@ use forge_studio::api::{GEMINI_BASE, Profile};
 
 #[derive(Default)]
 pub(super) struct ApiEditor {
-    draft: Profile,
+    pub(super) draft: Profile,
     key: String,
     clear: bool,
     confirm: bool,
@@ -59,6 +59,7 @@ impl Studio {
             let mut save = false;
             let mut cancel = false;
             let mut remove = false;
+            let mut pick = false;
             ui.key(api.revision,|ui|{
                 let p=&mut api.draft;
                 ui.text(if p.a2a{"A2A · 远程 Agent"}else if p.id.is_empty(){"新增 API"}else{"编辑 API"}).font_semibold().text_size(18);
@@ -73,7 +74,10 @@ impl Studio {
                 ui.text_input(&mut p.base).w_fill().placeholder("https://api.example.com/v1");
                 info(ui,"使用 Chat Completions。可填版本目录或完整 /chat/completions 地址。本机服务可用 http://127.0.0.1:端口/v1。");
                 ui.text("默认模型 ID");
-                ui.text_input(&mut p.model).w_fill().placeholder("填写服务商提供的模型标识");
+                ui.row().w_fill().gap(8).children(|ui|{
+                    ui.text_input(&mut p.model).w_fill().placeholder("填写服务商提供的模型标识");
+                    pick=ui.button("选模型").outline().clicked();
+                });
                 }
                 ui.text(if p.a2a{"Bearer Token"}else{"API Key"});
                 let hint=if p.has_key(){"已有密钥，留空保留"}else if p.base.trim_end_matches('/')==GEMINI_BASE{"填写 Google AI Studio 的 Gemini API Key"}else{"无需认证的接口可留空"};
@@ -95,6 +99,16 @@ impl Studio {
                     });
                 }
             });
+            if pick {
+                f.picker = Some(models::Picker::api(
+                    &api.draft,
+                    &api.key,
+                    api.clear,
+                    &f.profiles,
+                )?);
+                self.error.clear();
+                return Ok(());
+            }
             if save || remove || cancel {
                 if save {
                     let id = self.registry.save(

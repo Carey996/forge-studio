@@ -13,7 +13,7 @@ enum Page {
 }
 pub(super) struct Desk {
     plan: Plan,
-    team: Team,
+    pub(super) team: Team,
     page: Page,
     history: Vec<Run>,
     selected: usize,
@@ -136,7 +136,8 @@ impl Desk {
         ui: &mut Ui<'_>,
         clients: &[(String, String)],
         profiles: &[forge_studio::api::Profile],
-    ) {
+    ) -> Option<&'static str> {
+        let mut pick = None;
         let mut choices = clients.to_vec();
         choices.retain(|(id, _)| !id.starts_with("api:") || profiles.iter().any(|p| p.id == *id));
         choices.insert(0, (String::new(), "请选择 Agent".into()));
@@ -159,7 +160,15 @@ impl Desk {
                         ui.text_input(&mut slot.model)
                             .w_fill()
                             .aria_label(format!("{label}模型"))
-                            .placeholder("模型 ID，留空使用默认值");
+                            .placeholder("留空使用默认模型");
+                        if ui
+                            .button("选模型")
+                            .outline()
+                            .disabled(slot.cli.is_empty())
+                            .clicked()
+                        {
+                            pick = Some(key);
+                        }
                     }
                 });
             });
@@ -168,6 +177,7 @@ impl Desk {
             ui,
             "规则调度由本机执行。选择总编后可先请它建议顺序与分工，确认后再运行。第二校验员仅在并行校验时启用。",
         );
+        pick
     }
 }
 
@@ -231,7 +241,16 @@ impl Studio {
         let mut launch = false;
         let mut advise = false;
         if d.page == Page::Team {
-            d.assignment(ui, &f.clients, &f.profiles);
+            if let Some(role) = d.assignment(ui, &f.clients, &f.profiles) {
+                let slot = &d.team[role];
+                f.picker = Some(models::Picker::start(
+                    role,
+                    &slot.cli,
+                    &slot.model,
+                    &f.profiles,
+                )?);
+                self.error.clear();
+            }
         } else {
             d.configure(ui);
             let mut assigned = vec![];

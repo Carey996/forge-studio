@@ -86,6 +86,7 @@ impl Studio {
             return Ok(());
         }
         ui.scroll().fill().gap(16).children(|ui|->Result<()>{
+            if self.form.picker.is_some(){return ui.key("model-picker",|ui|self.model_picker(ui));}
             let f=&mut self.form;
             match self.panel{
                 "我的书库"=>{
@@ -268,7 +269,7 @@ impl Studio {
             ui.row().gap(8).children(|ui| {
                 for (cli, model, label) in [
                     ("dsh", "deepseek-flash", "DSH · Flash"),
-                    ("codebuddy", "fast-model", "WorkBuddy · 快速模型"),
+                    ("codebuddy", "", "WorkBuddy · 默认"),
                     ("gemini", "flash", "Gemini · Flash"),
                     ("ollama", "", "Ollama · 本地"),
                 ] {
@@ -301,21 +302,32 @@ impl Studio {
         }
         let mut roles = vec![
             (
+                "reviewer",
                 "校验员   ·   建议使用低成本模型",
                 &mut f.reviewer,
                 &mut f.review_model,
             ),
             (
+                "writer",
                 "主笔   ·   建议使用高质量模型",
                 &mut f.writer,
                 &mut f.writer_model,
             ),
         ];
         if f.parallel {
-            roles.insert(1, ("第二校验员", &mut f.secondary, &mut f.secondary_model));
+            roles.insert(
+                1,
+                (
+                    "secondary",
+                    "第二校验员",
+                    &mut f.secondary,
+                    &mut f.secondary_model,
+                ),
+            );
         }
-        for (label, cli, model) in roles {
+        for (role, label, cli, model) in roles {
             ui.text(label).font_semibold();
+            let mut pick = false;
             ui.row().w_fill().gap(10).children(|ui| {
                 if ui.select(cli, &f.clients).w(198).changed() {
                     model.clear();
@@ -337,12 +349,21 @@ impl Studio {
                         "默认 headless 配置，或 provider/model"
                     } else if cli == "gemini" {
                         "flash / flash-lite / pro 或完整模型 ID"
-                    } else if cli == "codebuddy" {
-                        "如 fast-model，留空使用默认模型"
                     } else {
                         "留空使用客户端默认模型"
                     });
+                pick = ui.button("选模型").outline().clicked();
             });
+            if pick {
+                f.picker = Some(models::Picker::start(role, cli, model, &f.profiles)?);
+                self.error.clear();
+            }
+            if matches!(cli.as_str(), "codebuddy" | "codebuddy-acp") && model == "fast-model" {
+                info(
+                    ui,
+                    "fast-model 是旧快捷项。可点「选模型」查看客户端列出的 ID，或清空使用默认模型。",
+                );
+            }
         }
         if f.reviewer == "dsh" || f.writer == "dsh" || f.parallel && f.secondary == "dsh" {
             info(
@@ -365,9 +386,10 @@ impl Studio {
                 return self.login("gemini");
             }
         }
-        if f.reviewer == "codebuddy"
-            || f.writer == "codebuddy"
-            || f.parallel && f.secondary == "codebuddy"
+        if [&f.reviewer, &f.writer]
+            .into_iter()
+            .chain(f.parallel.then_some(&f.secondary))
+            .any(|v| matches!(v.as_str(), "codebuddy" | "codebuddy-acp"))
         {
             info(
                 ui,
