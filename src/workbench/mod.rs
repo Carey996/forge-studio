@@ -1042,6 +1042,11 @@ mod ui_tests {
             } else {
                 ui.app.cloud_reply(json!({"services":[{"name":"other","provider":"notion"}],"pendingTencent":pending}))?;
                 ui.frame();
+                let poll = requests.try_recv()?;
+                assert_eq!(poll["config"]["operation"], "tencent-poll");
+                ui.app.busy = false;
+                ui.app.cloud_reply(json!({"waiting":true}))?;
+                ui.frame();
                 assert!(ui.find(Role::Button, "已授权，保存服务").is_some());
                 ui.click(Role::Button, "重新打开同一授权页");
                 let reopen = requests.try_recv()?;
@@ -1063,9 +1068,58 @@ mod ui_tests {
                 ui.app.busy = false;
                 ui.app.cloud_reply(json!({"services":[{"name":"other","provider":"notion"},{"name":"tx","provider":"tencent"}]}))?;
                 ui.frame();
+                assert_eq!(requests.try_recv()?["action"], "list-folders");
+                ui.app.busy = false;
+                ui.app.cloud_reply(json!({"folders":[]}))?;
+                ui.frame();
                 assert!(ui.find(Role::Button, "从腾讯文档首页选择").is_some());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn authorized_tencent_opens_folder_list_without_a_second_save() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        let (tx, rx) = mpsc::channel();
+        ui.app.remote = tx;
+        ui.app.show("云文档")?;
+        rx.try_recv()?;
+        ui.app.busy = false;
+        ui.app
+            .cloud_reply(json!({"services":[],"pendingTencent":{"name":"tx","id":"abc"}}))?;
+        ui.frame();
+        let poll = rx.try_recv()?;
+        assert_eq!(poll["config"]["operation"], "tencent-poll");
+        assert_eq!(poll["config"]["attemptId"], "abc");
+        ui.app.busy = false;
+        ui.app.cloud_reply(json!({"waiting":true}))?;
+        ui.frame();
+        assert!(rx.try_recv().is_err());
+        assert!(ui.find(Role::Button, "取消授权").is_some());
+        ui.app
+            .cloud(json!({"action":"config","config":poll["config"]}))?;
+        rx.try_recv()?;
+        ui.app.busy = false;
+        ui.app
+            .cloud_reply(json!({"services":[{"name":"tx","provider":"tencent"}]}))?;
+        let list = rx.try_recv()?;
+        assert_eq!(list["action"], "list-folders");
+        assert_eq!(list["server"], "tx");
+        assert_eq!(list["book"], 1);
+        ui.app.busy = false;
+        ui.app
+            .cloud_reply(json!({"folders":[{"id":"F1","title":"小说作品"}]}))?;
+        ui.frame();
+        assert!(ui.find(Role::Button, "验证并绑定").is_some());
+        assert!(rx.try_recv().is_err());
+        ui.click(Role::Button, "小说作品   ·   F1");
+        ui.frame();
+        assert!(rx.try_recv().is_err());
+        ui.click(Role::Button, "验证并绑定");
+        let bind = rx.try_recv()?;
+        assert_eq!(bind["folderId"], "F1");
+        assert_eq!(bind["action"], "bind-folder");
         Ok(())
     }
 
@@ -1083,6 +1137,9 @@ mod ui_tests {
         let services = json!({"services":[{"name":"tx","provider":"tencent"}]});
         ui.app.busy = false;
         ui.app.cloud_reply(services.clone())?;
+        assert_eq!(requests.try_recv()?["action"], "list-folders");
+        ui.app.busy = false;
+        ui.app.cloud_reply(json!({"folders":[]}))?;
         ui.frame();
         assert!(ui.find(Role::Button, "对照本地与云端").is_none());
         ui.click(Role::Button, "从腾讯文档首页选择");

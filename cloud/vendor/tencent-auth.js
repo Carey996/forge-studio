@@ -1,5 +1,5 @@
 // Adapted for Forge Studio from dsh-novel-forge (Apache-2.0). See NOTICE.
-// Only an explicit Save checks Tencent. Reopening the sheet never rotates the browser code.
+// While the panel is open, check the same pending attempt. Reopening the sheet never rotates the browser code.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { TENCENT_AUTH, tencentError } from './tencent.js';
@@ -28,7 +28,7 @@ export function createTencentAuth() {
     function cancel(name, id) {
         if (attempts.get(id)?.name === name) attempts.delete(id);
     }
-    async function finish(name, id) {
+    async function finish(name, id, poll = false) {
         const attempt = attempts.get(id);
         const valid = () => {
             if (!attempt || attempt.name !== name || attempts.get(id) !== attempt || Date.now() >= attempt.expires) {
@@ -40,8 +40,8 @@ export function createTencentAuth() {
         if (attempt.token) return attempt.token;
         attempt.busy = true;
         try {
-            const signal = AbortSignal.timeout(10000);
-            for (const delay of [0, 800, 1500, 2500]) {
+            const signal = AbortSignal.timeout(poll ? 4000 : 10000);
+            for (const delay of (poll ? [0] : [0, 800, 1500, 2500])) {
                 if (delay) await wait(delay);
                 valid();
                 let result;
@@ -64,6 +64,7 @@ export function createTencentAuth() {
                 attempt.token = token;
                 return token;
             }
+            if (poll) return null;
             throw new Error('腾讯文档尚未确认本次授权。请重新打开同一授权页核对，或改用个人 Token。');
         } finally {
             attempt.busy = false;

@@ -120,3 +120,20 @@ test("personal token verifies only the official endpoint and clears the pending 
   assert.doesNotMatch(JSON.stringify(result),/test-private/);
   assert.equal(JSON.parse(fs.readFileSync(file))[0].provider,"tencent");
 });
+
+test("one nonblocking status check per poll, save only once after browser consent", async t => {
+  const { op, file, settings } = fixture(t);
+  const { authorization: a } = await op("start");
+  let n = 0;
+  t.mock.method(globalThis,"fetch",async () =>
+    Response.json(++n===1 ? {ret:11510} : {ret:0,data:{token:"probe-private"}}));
+  assert.deepEqual(await op("poll",a.id), {waiting:true});
+  assert.equal(n,1);
+  assert.ok(!fs.existsSync(file));
+  const saved=await op("poll",a.id);
+  assert.equal(saved.services[0].name,"tx");
+  assert.equal(settings.view().pendingTencent,undefined);
+  assert.ok(!JSON.stringify(saved).includes("probe-private"));
+  await assert.rejects(op("poll",a.id),/失效/);
+  assert.equal(n,2);
+});

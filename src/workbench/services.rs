@@ -19,6 +19,7 @@ pub(super) struct Documents {
     folders: Value,
     unbind: bool,
     auth: Value,
+    poll_at: Option<Instant>,
     preview: Value,
     warning: String,
     target: String,
@@ -148,6 +149,14 @@ impl Documents {
         }
         next
     }
+    pub(super) fn loading(&self) -> &'static str {
+        match (self.action.as_str(), self.operation.as_str()) {
+            ("list-folders", _) => "第 2 步 · 账号已连接，正在读取可绑定的腾讯文档文件夹…",
+            ("config", "tencent-poll" | "tencent-finish") => "第 1 步 · 正在确认腾讯文档授权…",
+            ("bind-folder", _) => "正在核对文件夹访问权限…",
+            _ => "正在处理，请稍候…",
+        }
+    }
     fn accounts(&mut self, ui: &mut Ui<'_>, bound: bool) -> Result<Option<Value>> {
         if !self.warning.is_empty() {
             info(ui, &self.warning);
@@ -189,12 +198,15 @@ impl Documents {
         if !self.auth.is_null() {
             let tencent = self.provider == "tencent";
             if tencent {
-                ui.text(format!("腾讯文档 · {}", s(&self.auth["name"])))
-                    .font_semibold()
-                    .text_size(18);
+                ui.text(format!(
+                    "第 1 步 · 等待腾讯文档授权 · {}",
+                    s(&self.auth["name"])
+                ))
+                .font_semibold()
+                .text_size(18);
                 info(
                     ui,
-                    "请在浏览器中确认授权，再点击保存。叙炉会等待腾讯返回结果。10 分钟内关闭并重开面板可以继续，退出应用后需重新授权。",
+                    "请在浏览器中确认授权。叙炉会自动保存账号并显示文件夹列表。10 分钟内重开面板可以继续，退出应用后需重新授权。",
                 );
             } else {
                 info(
@@ -277,6 +289,12 @@ impl Documents {
             self.token.clear();
             self.url.clear();
             self.manual = false;
+        }
+        if self.provider == "tencent" && !bound {
+            info(
+                ui,
+                "第 1 步 · 连接腾讯文档。确认授权后会保存到本机，并自动进入第 2 步选择本书文件夹。",
+            );
         }
         ui.text_input(&mut self.alias)
             .w_fill()
@@ -361,6 +379,8 @@ impl Documents {
         let page = provider == "notion";
         ui.text(if page {
             "本书的 Notion 父页面"
+        } else if provider == "tencent" {
+            "第 2 步 · 选择本书的腾讯文档文件夹"
         } else {
             "本书的云端文件夹"
         })
@@ -370,7 +390,7 @@ impl Documents {
             ui,
             match provider {
                 "tencent" => {
-                    "可从首页选择文件夹，也可粘贴链接。范围包括最多五层子目录，跳过快捷方式。"
+                    "账号已连接。点击下方文件夹或粘贴链接，然后点「验证并绑定」。范围包括最多五层子目录，跳过快捷方式。"
                 }
                 "google" => {
                     "粘贴 Google Drive 文件夹链接或 ID。仅同步直属文档，需要 Drive 文件元数据读取权限。"
@@ -411,11 +431,13 @@ impl Documents {
         }
         for item in list(&self.folders["folders"]) {
             let id = s(&item["id"]);
-            if ui
-                .button(format!("{}   ·   {}", s(&item["title"]), id))
-                .ghost()
-                .clicked()
-            {
+            let button = ui.button(format!("{}   ·   {}", s(&item["title"]), id));
+            let button = if self.folder_input.trim() == id {
+                button.primary()
+            } else {
+                button.outline()
+            };
+            if button.clicked() {
                 self.folder_input = id.to_owned();
             }
         }
@@ -565,6 +587,7 @@ impl Studio {
         }
         self.error.clear();
         a["binding"] = self.state["cloudFolder"]["binding"].clone();
+        self.docs.poll_at = None;
         self.docs.action = s(&a["action"]).into();
         self.docs.operation = s(&a["config"]["operation"]).into();
         self.remote
@@ -581,14 +604,22 @@ impl Studio {
             "search" => d.results = v,
             "preview" => d.preview = v,
             "config" if d.operation == "test" => (),
+            "config" if d.operation == "tencent-poll" && v["waiting"] == true => {
+                d.poll_at = Some(Instant::now() + Duration::from_secs(3));
+            }
             "config" if d.operation.ends_with("-start") => {
                 d.auth = v["authorization"].clone();
+                if d.operation == "tencent-start" {
+                    d.poll_at = Some(Instant::now() + Duration::from_secs(2));
+                }
                 d.alias = s(&d.auth["name"]).into();
                 d.token.clear();
             }
             "services" | "config" => {
-                let saved = matches!(d.operation.as_str(), "save" | "tencent-token")
-                    || d.operation.ends_with("-finish");
+                let saved = matches!(
+                    d.operation.as_str(),
+                    "save" | "tencent-token" | "tencent-poll"
+                ) || d.operation.ends_with("-finish");
                 d.services = v["services"].clone();
                 d.warning = s(&v["warning"]).into();
                 d.token.clear();
@@ -601,10 +632,21 @@ impl Studio {
                     d.manage = true;
                     d.provider = "tencent".into();
                     d.auth = v["pendingTencent"].clone();
+                    d.poll_at = Some(Instant::now());
                     d.alias = s(&d.auth["name"]).into();
                 }
                 let alias = d.alias.trim().to_string();
                 d.choose(&self.state, saved.then_some(alias.as_str()));
+                if !d.manage
+                    && self.state["cloudFolder"].is_null()
+                    && list(&d.services)
+                        .iter()
+                        .any(|item| item["name"] == d.server && item["provider"] == "tencent")
+                {
+                    let server = d.server.clone();
+                    self.notice = "腾讯文档已连接，请选择本书文件夹".into();
+                    return self.cloud(json!({"action":"list-folders","server":server}));
+                }
             }
             _ => {
                 let state = self.request(json!({"op":"load"}))?;
@@ -641,6 +683,19 @@ impl Studio {
         };
         if let Some(a) = req {
             self.cloud(a)?;
+        } else if !d.personal
+            && d.manage
+            && d.provider == "tencent"
+            && !d.auth.is_null()
+            && let Some(at) = d.poll_at
+        {
+            let delay = at.saturating_duration_since(Instant::now());
+            if delay.is_zero() {
+                let config = json!({"operation":"tencent-poll","name":d.auth["name"],"attemptId":d.auth["id"]});
+                self.cloud(json!({"action":"config","config":config}))?;
+            } else {
+                ui.request_repaint_after(delay);
+            }
         }
         Ok(())
     }

@@ -72,7 +72,14 @@ impl Studio {
     }
     pub(super) fn dialog(&mut self, ui: &mut Ui<'_>) -> Result<()> {
         if self.busy {
-            info(ui, "正在处理，请稍候…");
+            info(
+                ui,
+                if self.panel == "云文档" {
+                    self.docs.loading()
+                } else {
+                    "正在处理，请稍候…"
+                },
+            );
             return Ok(());
         }
         if self.worker.is_some() && matches!(self.panel, "本地 Agent" | "Agent 管理 · API 与 A2A")

@@ -112,13 +112,18 @@ export function createDocumentSettings({ fs, file, servers }) {
             return { authorization: auth.start(name, body.attemptId) };
         }
         // 只把授权写入固定的官方服务。等待网络期间列表可能变化，拿到结果后再检查别名及复制列表。
-        const exchange = operation === 'tencent-finish' || operation === 'oauth-finish' || operation === 'tencent-token';
+        const tencentLogin = operation === 'tencent-finish' || operation === 'tencent-poll';
+        const exchange = tencentLogin || operation === 'oauth-finish' || operation === 'tencent-token';
         let spec = body;
         if (operation === 'tencent-token') {
             spec = { name, provider: 'tencent', token: body.token };
             await probe(parseServer(spec));
         }
-        if (operation === 'tencent-finish') spec = { name, provider: 'tencent', token: await auth.finish(name, body.attemptId) };
+        if (tencentLogin) {
+            const token = await auth.finish(name, body.attemptId, operation === 'tencent-poll');
+            if (token === null) return { waiting: true };
+            spec = { name, provider: 'tencent', token };
+        }
         if (operation === 'oauth-finish') spec = await oauth.finish(name, body.attemptId);
         const next = new Map(saved);
         if (operation === 'save' || exchange) {
@@ -131,7 +136,7 @@ export function createDocumentSettings({ fs, file, servers }) {
         } else throw new Error('未知的服务配置操作');
 
         persist(next);
-        if (operation === 'tencent-finish' || operation === 'tencent-token') auth.cancel(name, body.attemptId);
+        if (tencentLogin || operation === 'tencent-token') auth.cancel(name, body.attemptId);
         saved = next;
         if (saved.has(name)) servers.set(name, saved.get(name));
         else servers.delete(name);
