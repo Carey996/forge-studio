@@ -78,7 +78,7 @@ export function createDocumentSettings({ fs, file, servers }) {
     }
 
     const view = () => ({
-        writable: !!file && !warning, warning,
+        writable: !!file && !warning, warning, pendingTencent: auth.current(),
         services: Array.from(servers.values(), ({ name, provider, oauth }) => ({ name, provider, environment: env.has(name), ...(oauth ? { renewable: !!oauth.refreshToken, ...(oauth.driveSearch ? { driveSearch: true } : {}) } : {}) })),
     });
 
@@ -104,16 +104,20 @@ export function createDocumentSettings({ fs, file, servers }) {
             return view();
         }
         if (operation === 'tencent-cancel') {
-            await auth.finish(name, body.attemptId, true);
+            auth.cancel(name, body.attemptId);
             return view();
         }
         if (operation === 'tencent-start') {
             if (saved.has(name)) throw new Error('此别名已保存，请先移除旧服务或更换别名');
-            return { authorization: auth.start(name) };
+            return { authorization: auth.start(name, body.attemptId) };
         }
         // 只把授权写入固定的官方服务。等待网络期间列表可能变化，拿到结果后再检查别名及复制列表。
-        const exchange = operation === 'tencent-finish' || operation === 'oauth-finish';
+        const exchange = operation === 'tencent-finish' || operation === 'oauth-finish' || operation === 'tencent-token';
         let spec = body;
+        if (operation === 'tencent-token') {
+            spec = { name, provider: 'tencent', token: body.token };
+            await probe(parseServer(spec));
+        }
         if (operation === 'tencent-finish') spec = { name, provider: 'tencent', token: await auth.finish(name, body.attemptId) };
         if (operation === 'oauth-finish') spec = await oauth.finish(name, body.attemptId);
         const next = new Map(saved);
@@ -127,6 +131,7 @@ export function createDocumentSettings({ fs, file, servers }) {
         } else throw new Error('未知的服务配置操作');
 
         persist(next);
+        if (operation === 'tencent-finish' || operation === 'tencent-token') auth.cancel(name, body.attemptId);
         saved = next;
         if (saved.has(name)) servers.set(name, saved.get(name));
         else servers.delete(name);

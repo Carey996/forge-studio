@@ -1015,6 +1015,61 @@ mod ui_tests {
         Ok(())
     }
     #[test]
+    fn tencent_authorization_survives_closing_the_workspace_panel() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        let (sender, requests) = mpsc::channel();
+        ui.app.remote = sender;
+        ui.resize(1050, 680);
+        let pending = json!({"name":"tx","id":"original"});
+        for pass in 0..2 {
+            ui.click(Role::Button, "工作区");
+            ui.frame();
+            ui.click(Role::Button, "设置云端文件夹");
+            ui.frame();
+            assert_eq!(requests.try_recv()?["action"], "services");
+            ui.app.busy = false;
+            if pass == 0 {
+                ui.app.cloud_reply(json!({"services":[]}))?;
+                ui.frame();
+                ui.click(Role::Button, "打开浏览器授权");
+                ui.frame();
+                assert_eq!(requests.try_recv()?["config"]["operation"], "tencent-start");
+                ui.app.busy = false;
+                ui.app.cloud_reply(json!({"authorization":pending}))?;
+                ui.frame();
+                ui.click(Role::Button, "关闭面板");
+                ui.frame();
+            } else {
+                ui.app.cloud_reply(json!({"services":[{"name":"other","provider":"notion"}],"pendingTencent":pending}))?;
+                ui.frame();
+                assert!(ui.find(Role::Button, "已授权，保存服务").is_some());
+                ui.click(Role::Button, "重新打开同一授权页");
+                let reopen = requests.try_recv()?;
+                assert_eq!(reopen["config"]["attemptId"], "original");
+                assert_eq!(reopen["config"]["operation"], "tencent-start");
+                ui.app.busy = false;
+                ui.app.cloud_reply(json!({"authorization":pending}))?;
+                ui.frame();
+                ui.click(Role::Button, "使用个人 Token");
+                ui.frame();
+                assert!(ui.find(Role::Button, "打开腾讯文档 Token 管理页").is_some());
+                ui.click(Role::Button, "返回授权");
+                ui.frame();
+                ui.click(Role::Button, "已授权，保存服务");
+                let req = requests.try_recv()?;
+                assert_eq!(req["config"]["operation"], "tencent-finish");
+                assert_eq!(req["config"]["attemptId"], "original");
+                assert_eq!(req["config"]["name"], "tx");
+                ui.app.busy = false;
+                ui.app.cloud_reply(json!({"services":[{"name":"other","provider":"notion"},{"name":"tx","provider":"tencent"}]}))?;
+                ui.frame();
+                assert!(ui.find(Role::Button, "从腾讯文档首页选择").is_some());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn workspace_cloud_folder_gates_sync() -> Result<()> {
         let (_dir, mut ui) = editor()?;
         let (sender, requests) = mpsc::channel();

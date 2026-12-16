@@ -27,6 +27,7 @@ pub(super) struct Documents {
     query: String,
     manage: bool,
     manual: bool,
+    personal: bool,
     provider: String,
     alias: String,
     url: String,
@@ -152,22 +153,79 @@ impl Documents {
             info(ui, &self.warning);
         }
         let mut cfg = None;
-        if !self.auth.is_null() {
+        if self.personal {
+            ui.text("腾讯文档 · 个人 Token")
+                .font_semibold()
+                .text_size(18);
             info(
                 ui,
-                "请在系统浏览器完成授权，10 分钟内返回保存。请勿转发授权链接。",
+                "从腾讯文档官方页面获取个人 Token，粘贴后仅向腾讯文档官方接口验证。验证通过后保存到本机，不要把 Token 发给其他人。",
             );
-            for (op, label) in [("finish", "已授权，保存服务"), ("cancel", "取消授权")]
+            if ui
+                .button("打开腾讯文档 Token 管理页")
+                .icon(I::ExternalLink)
+                .outline()
+                .clicked()
             {
-                if ui.button(label).outline().clicked() {
-                    let kind = if self.provider == "tencent" {
-                        "tencent"
-                    } else {
-                        "oauth"
-                    };
-                    cfg = Some(
-                        json!({"name":self.auth["name"],"operation":format!("{kind}-{op}"),"attemptId":self.auth["id"]}),
-                    );
+                open("https://docs.qq.com/open/auth/mcp.html")?;
+            }
+            ui.text_input(&mut self.token)
+                .password()
+                .w_fill()
+                .aria_label("腾讯文档个人 Token")
+                .placeholder("粘贴个人 Token，无需 Bearer 前缀")
+                .max_length(16384);
+            ui.row().gap(10).children(|ui|{
+                if ui.button("验证并保存账号").primary().disabled(self.token.trim().is_empty()).clicked(){
+                    cfg=Some(json!({"name":self.alias.trim(),"operation":"tencent-token","attemptId":self.auth["id"],"token":self.token.trim()}));
+                }
+                if ui.button("返回授权").outline().clicked(){
+                    self.personal=false;
+                    self.token.clear();
+                }
+            });
+            return Ok(cfg);
+        }
+        if !self.auth.is_null() {
+            let tencent = self.provider == "tencent";
+            if tencent {
+                ui.text(format!("腾讯文档 · {}", s(&self.auth["name"])))
+                    .font_semibold()
+                    .text_size(18);
+                info(
+                    ui,
+                    "请在浏览器中确认授权，再点击保存。叙炉会等待腾讯返回结果。10 分钟内关闭并重开面板可以继续，退出应用后需重新授权。",
+                );
+            } else {
+                info(
+                    ui,
+                    "请在系统浏览器完成授权，10 分钟内返回保存。请勿转发授权链接。",
+                );
+            }
+            let request = |op: &str| {
+                let kind = if tencent { "tencent" } else { "oauth" };
+                json!({"name":self.auth["name"],"operation":format!("{kind}-{op}"),"attemptId":self.auth["id"]})
+            };
+            ui.row().gap(8).children(|ui| {
+                if ui.button("已授权，保存服务").primary().clicked() {
+                    cfg = Some(request("finish"));
+                }
+                if tencent && ui.button("重新打开同一授权页").outline().clicked() {
+                    cfg = Some(request("start"));
+                }
+                if ui.button("取消授权").ghost().clicked() {
+                    cfg = Some(request("cancel"));
+                }
+            });
+            if tencent {
+                ui.separator();
+                info(
+                    ui,
+                    "网页显示成功，但仍未确认？也可以用腾讯文档个人 Token 连接。",
+                );
+                if ui.button("使用个人 Token").outline().clicked() {
+                    self.token.clear();
+                    self.personal = true;
                 }
             }
             return Ok(cfg);
@@ -270,6 +328,10 @@ impl Documents {
                     a["driveSearch"] = json!(self.drive);
                 }
                 cfg = Some(a);
+            }
+            if self.provider == "tencent" && ui.button("使用个人 Token").outline().clicked() {
+                self.token.clear();
+                self.personal = true;
             }
             ui.checkbox(&mut self.manual, "手动配置令牌或服务地址");
         }
@@ -519,16 +581,28 @@ impl Studio {
             "search" => d.results = v,
             "preview" => d.preview = v,
             "config" if d.operation == "test" => (),
-            "config" if d.operation.ends_with("-start") => d.auth = v["authorization"].clone(),
+            "config" if d.operation.ends_with("-start") => {
+                d.auth = v["authorization"].clone();
+                d.alias = s(&d.auth["name"]).into();
+                d.token.clear();
+            }
             "services" | "config" => {
-                let saved = d.operation == "save" || d.operation.ends_with("-finish");
+                let saved = matches!(d.operation.as_str(), "save" | "tencent-token")
+                    || d.operation.ends_with("-finish");
                 d.services = v["services"].clone();
                 d.warning = s(&v["warning"]).into();
                 d.token.clear();
                 d.auth = Value::Null;
+                d.personal = false;
                 d.remove.clear();
                 d.manage = (list(&d.services).is_empty() && self.state["cloudFolder"].is_null())
                     || d.action == "config" && !saved;
+                if d.action == "services" && v["pendingTencent"]["id"].is_string() {
+                    d.manage = true;
+                    d.provider = "tencent".into();
+                    d.auth = v["pendingTencent"].clone();
+                    d.alias = s(&d.auth["name"]).into();
+                }
                 let alias = d.alias.trim().to_string();
                 d.choose(&self.state, saved.then_some(alias.as_str()));
             }
@@ -546,7 +620,7 @@ impl Studio {
             .font_semibold()
             .text_size(19)
             .w_fill();
-        if d.manage && self.state["cloudFolder"].is_null() && d.auth.is_null() {
+        if d.manage && self.state["cloudFolder"].is_null() && d.auth.is_null() && !d.personal {
             info(
                 ui,
                 "连接账号后，可为本书绑定腾讯文档文件夹、Google Drive 文件夹或 Notion 父页面。",

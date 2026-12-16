@@ -134,6 +134,8 @@ npm install --prefix "$HOME/Library/Application Support/Forge Studio/clients/gem
 
 在顶部点「云文档」，或点「工作区 → 设置云端文件夹」。首次使用从腾讯文档、Notion、Google 文档、通用 MCP 中选择服务。腾讯和 Notion 可直接点授权，Google 需使用官方服务，先启用 Drive API，选择桌面 OAuth 客户端 JSON 并勾选 Drive 元数据读取权限。请在浏览器确认权限后返回应用，10 分钟内点击「已授权，保存服务」。已有令牌或自建网关可展开手动配置。自定义服务须可信，通用 MCP 应支持 read_document（返回 text、version）与 write_document（接收 id、text、expectedVersion）。
 
+腾讯文档授权后，若腾讯暂未确认，叙炉会短暂重试。10 分钟内关闭面板再从「工作区 → 设置云端文件夹」进入，可以继续同一次授权，点「重新打开同一授权页」核对。退出应用、取消或过期后要重新授权。若网页已成功但保存仍失败，点「使用个人 Token」，从[腾讯文档官方管理页](https://docs.qq.com/open/auth/mcp.html)获取个人 Token，粘贴到叙炉后点「验证并保存账号」。此入口只向腾讯文档官方服务验证，不必提供自定义地址。请勿在聊天中发送 Token 或授权链接。
+
 每本书可绑定一个已有云端目录。连接服务后，选择文件夹或粘贴链接、ID，点「验证并绑定」。只核对目录，不会创建文件夹、导入正文、上传书稿或改变外部 Agent 的本地工作区。
 
 | 文档服务 | 可同步的范围 |
@@ -223,6 +225,7 @@ deps=$(mktemp -d)
 npm install --prefix "$deps" jsdom @modelcontextprotocol/sdk
 NODE_PATH="$deps/node_modules" node scripts/test_bridge.cjs
 node scripts/test_cloud_folders.mjs
+node --test scripts/test_tencent_auth.mjs
 ```
 
 独立的 `forge-pipeline 作品编号 章号 [generate|check|pre|probe|retry 提案编号]` 直接调用创作引擎，外部客户端仍通过独立的 MCP 服务访问书库。主要角色分别读取 `FORGE_WRITER_` 和 `FORGE_REVIEWER_` 前缀的环境变量。本地方式指定 CLI（codex、claude、gemini、dsh、codebuddy、ollama）和 MODEL。未指定 CLI 的角色会使用 OpenAI 兼容方式，需设置 BASE、MODEL、KEY。BASE 填到版本目录，程序追加 /chat/completions。设定 `FORGE_PARALLEL=1` 时，第二校验员读取 `FORGE_SECONDARY_` 前缀的同类变量。凭据不要写入工程或书库。模拟测试不需要真实密钥。
