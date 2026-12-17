@@ -164,9 +164,30 @@ pub fn validate(cli: &str, model: &str) -> Result<()> {
     Ok(())
 }
 
+pub const DSH_ACCOUNT_MODEL: &str = "deepseek-account/deepseek-flash";
+const DSH_ACCOUNT_PATCH: &str = include_str!("../scripts/dsh-account.patch.yml");
+
+pub fn is_dsh_account(model: &str) -> bool {
+    model
+        .split_once('/')
+        .is_some_and(|(provider, _)| provider == "deepseek-account")
+}
+
 // Overlay this one invocation only. Never rewrite profiles or copy desktop credentials.
 pub(crate) fn dsh_patch(model: &str) -> String {
     let mut yaml = String::new();
+    if is_dsh_account(model) {
+        for block in DSH_ACCOUNT_PATCH.split("- id: ").skip(1) {
+            let id = block.lines().next().unwrap_or_default().trim();
+            if matches!(id, "credentials" | "authorization" | "deepseek-account") {
+                yaml.push_str("- id: ");
+                yaml.push_str(block);
+                if !block.ends_with('\n') {
+                    yaml.push('\n');
+                }
+            }
+        }
+    }
     for id in [
         "tool-goal",
         "tool-todo",
@@ -648,5 +669,46 @@ mod tests {
         for bad in ["/test", "test/", "a'\nkey: value", "--flag"] {
             assert!(validate("dsh", bad).is_err());
         }
+    }
+    #[test]
+    fn dsh_account_mode_reuses_desktop_auth_components_but_keeps_other_routes() {
+        assert!(validate("dsh", DSH_ACCOUNT_MODEL).is_ok());
+        assert!(is_dsh_account(DSH_ACCOUNT_MODEL));
+        assert!(!is_dsh_account("deepseek-flash"));
+        assert!(!is_dsh_account("custom/deepseek-account"));
+
+        let patch = dsh_patch(DSH_ACCOUNT_MODEL);
+        for id in ["credentials", "authorization", "deepseek-account"] {
+            assert!(patch.contains(&format!("- id: {id}\n")), "{id}");
+        }
+        for name in [
+            "@deepseek-ai/dsh-credentials-local",
+            "@deepseek-ai/dsh-authorization",
+            "@deepseek-ai/dsh-deepseek-account",
+        ] {
+            assert!(patch.contains(name), "{name}");
+        }
+        for tool in [
+            "tool-fs",
+            "tool-bash",
+            "tool-web",
+            "mcp-resources",
+            "session-title-llm",
+        ] {
+            assert!(
+                patch.contains(&format!("- id: {tool}\n  disabled: true\n")),
+                "{tool}"
+            );
+        }
+        assert!(patch.contains("provider: 'deepseek-account'\n    model: 'deepseek-flash'"));
+        assert!(!patch.to_lowercase().contains("api_key"));
+
+        assert!(!dsh_patch("").contains("deepseek-account"));
+        let official = dsh_patch("deepseek-flash");
+        assert!(official.contains("provider: 'deepseek-official'"));
+        assert!(!official.contains("deepseek-account"));
+        let custom = dsh_patch("custom/test");
+        assert!(custom.contains("provider: 'custom'\n    model: 'test'"));
+        assert!(!custom.contains("deepseek-account"));
     }
 }

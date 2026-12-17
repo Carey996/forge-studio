@@ -51,7 +51,11 @@ fn clients_list_models_without_running_a_prompt() {
             "dsh",
             "--profile headless --dump-config-schema",
             r#"{"$defs":{"config50":{"properties":{"models":{"default":[{"id":"deepseek-flash"},{"id":"deepseek-v4-pro"}]}}}}}"#,
-            vec!["deepseek-flash", "deepseek-v4-pro"],
+            vec![
+                "deepseek-flash",
+                "deepseek-v4-pro",
+                "deepseek-account/deepseek-flash",
+            ],
         ),
         (
             "ollama",

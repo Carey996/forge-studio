@@ -16,6 +16,16 @@ use std::{
 
 mod buddy;
 
+// Only a mismatch detected before attempting a write guarantees no change.
+#[derive(Debug)]
+struct ConfigConflict(&'static str);
+impl std::fmt::Display for ConfigConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for ConfigConflict {}
+
 enum Target {
     Cli(PathBuf),
     Desktop(PathBuf),
@@ -239,7 +249,7 @@ impl Registry {
         };
         ensure!(
             status != "conflict",
-            "同名连接与当前书库配置不符，未修改。请在客户端核对。"
+            ConfigConflict("同名连接与当前书库配置不符，未修改。请在客户端核对。")
         );
         let wanted = if add { "on" } else { "off" };
         if status != wanted {
@@ -348,7 +358,16 @@ where
                     json!({"role":role,"ok":false,"error":"客户端返回的状态与操作不符"})
                 }
             }
-            Err(error) => json!({"role":role,"ok":false,"error":format!("{error:#}")}),
+            Err(error) => {
+                let outcome = if op == "status" {
+                    "read"
+                } else if error.is::<ConfigConflict>() {
+                    "conflict"
+                } else {
+                    "unknown"
+                };
+                json!({"role":role,"ok":false,"outcome":outcome,"error":format!("{error:#}")})
+            }
         };
         results.push(item);
     }
@@ -363,6 +382,24 @@ pub fn batch(root: &Path, book: u64, client: &str, op: &str, roles: &[String]) -
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn classify_only_confirmed_preflight_conflicts_as_unchanged() {
+        let results = batch_with(
+            1,
+            "codex",
+            "connect",
+            &["writer".into(), "reader".into()],
+            |req| {
+                if req["role"] == "writer" {
+                    bail!(ConfigConflict("name mismatch"));
+                }
+                bail!("回读时发现冲突");
+            },
+        );
+        assert_eq!(results["results"][0]["outcome"], "conflict");
+        assert_eq!(results["results"][1]["outcome"], "unknown");
+    }
 
     #[test]
     fn batch_dedupes_validates_and_isolates_failures() -> Result<()> {

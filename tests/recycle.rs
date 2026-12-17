@@ -127,3 +127,57 @@ fn restore_out_of_order_preserves_original_sequence() -> Result<()> {
     assert_eq!(b["toc"], initial["toc"]);
     Ok(())
 }
+
+#[test]
+fn poll_succeeds_after_current_chapter_deleted_elsewhere() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let run = |v: Value| handle(d.path(), &v);
+    let initial = run(book())?;
+    let current = run(json!({"op":"load","book":1,"chapter":3}))?;
+    let deleted = run(op(&current, "delete_chapter"))?;
+    assert_eq!(deleted["chapter"], 2);
+    let poll = run(op(&current, "poll"))?;
+    assert_eq!(poll["serial"], deleted["serial"]);
+    assert!(poll.get("deleted").is_none());
+    assert_eq!(poll["workspace"], deleted["workspace"]);
+    assert_ne!(poll["serial"], initial["serial"]);
+    Ok(())
+}
+
+#[test]
+fn poll_after_book_deleted_keeps_load_fallback() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let run = |v: Value| handle(d.path(), &v);
+    let first = run(book())?;
+    let second = run(book())?;
+    let current = run(json!({"op":"load","book":1,"chapter":1}))?;
+    let after = run(op(&current, "delete_book"))?;
+    assert_eq!(after["book"], 2);
+    let poll = run(op(&current, "poll"))?;
+    assert_eq!(poll, json!({"deleted":true}));
+    assert!(poll.get("serial").is_none());
+    let fallback = run(op(&current, "load"))?;
+    assert_eq!(fallback["book"], 2);
+    assert_eq!(fallback["draft"], second["draft"]);
+    assert_eq!(first["book"], 1);
+    let deleted = run(op(&fallback, "delete_book"))?;
+    assert!(deleted["book"].is_null());
+    assert_eq!(deleted["library"], json!([]));
+    let poll = run(op(&fallback, "poll"))?;
+    assert_eq!(poll, json!({"deleted":true}));
+    let empty = run(op(&fallback, "load"))?;
+    assert_eq!(empty["book"], Value::Null);
+    assert_eq!(empty["library"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn poll_and_load_do_not_swallow_corrupted_book() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let run = |v: Value| handle(d.path(), &v);
+    let current = run(book())?;
+    fs::write(d.path().join("book-1/book.json"), "{")?;
+    assert!(run(op(&current, "poll")).is_err());
+    assert!(run(op(&current, "load")).is_err());
+    Ok(())
+}

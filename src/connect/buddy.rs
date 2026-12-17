@@ -171,7 +171,7 @@ impl Registry {
             }
             ensure!(
                 status != "conflict",
-                "同名连接已禁用或配置不同，未修改。请在客户端核对。"
+                super::ConfigConflict("同名连接已禁用或配置不同，未修改。请在客户端核对。")
             );
             // Stage all roles in memory. A conflict in either leaves the original file intact.
             changed = true;

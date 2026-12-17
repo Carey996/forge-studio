@@ -485,3 +485,77 @@ fn codebuddy_ide_guided_setup() -> Result<()> {
     assert_eq!(fs::read(&path)?, before_cli);
     Ok(())
 }
+
+#[test]
+fn manual_handoff_skips_mcp_query_ignores_stale_results_and_restores_mcp() -> Result<()> {
+    let (_dir, mut ui) = editor()?;
+    let seq = ui.app.next_mcp_seq;
+    // Simulate an in-flight query and cached state from another panel.
+    ui.app.panel = Some(Panel::Mcp);
+    ui.app.form.mcp_seq = seq + 7;
+    ui.app.form.mcp_status = json!({"writer":{"status":"on"}});
+    ui.app.form.mcp_results = json!({"op":"connect","results":[]});
+
+    ui.app.manual_fallback()?;
+    assert_eq!(ui.app.panel, Some(Panel::Mcp));
+    assert_eq!(ui.app.form.ide.page, ide::Page::Manual);
+    assert_eq!(
+        ui.app.next_mcp_seq, seq,
+        "manual handoff must not query MCP"
+    );
+    assert_eq!(ui.app.form.mcp_seq, 0);
+    assert!(!ui.app.busy);
+    assert!(ui.app.form.mcp_results.is_null());
+    assert!(
+        ui.app
+            .form
+            .mcp_status
+            .as_object()
+            .is_some_and(|v| v.is_empty())
+    );
+
+    assert!(
+        ui.app
+            .tx
+            .send(Event::Mcp {
+                seq: seq + 7,
+                op: "status",
+                reply: json!({"results":[
+                    {"role":"writer","ok":true,"reply":{"status":"on"}}
+                ]}),
+            })
+            .is_ok()
+    );
+    assert!(
+        ui.app
+            .tx
+            .send(Event::Client(Ok(json!({
+                "status":"on","path":"stale","name":"stale"
+            }))))
+            .is_ok()
+    );
+    ui.frame();
+    assert_eq!(ui.app.panel, Some(Panel::Mcp));
+    assert_eq!(ui.app.form.ide.page, ide::Page::Manual);
+    assert!(
+        ui.app
+            .form
+            .mcp_status
+            .as_object()
+            .is_some_and(|v| v.is_empty())
+    );
+    assert!(ui.app.form.status.is_empty());
+    assert!(ui.app.error.is_empty());
+    assert!(ui.app.notice.is_empty());
+    assert!(!ui.app.busy);
+
+    // Switching back to per-book MCP must initialize normally and query status.
+    ui.app.show(Panel::Mcp)?;
+    assert_eq!(ui.app.form.ide.page, ide::Page::Setup);
+    assert_eq!(ui.app.form.mcp_seq, ui.app.next_mcp_seq);
+    assert!(ui.app.next_mcp_seq > seq);
+    assert_eq!(ui.app.form.mcp_roles, [false, true, true, false, false]);
+    assert!(!ui.app.form.client.is_empty());
+    assert!(!ui.app.form.ide.active);
+    Ok(())
+}

@@ -130,7 +130,7 @@ npm install --prefix "$HOME/Library/Application Support/Forge Studio/clients/gem
 
 「快速选择校验员」只改校验员，主笔保持不变。初次使用且检测到 DSH 时预选 Flash。点「保存分工」可保存角色配置，不调用模型。「测试校验员」会向每位选中的校验员发出一次示例请求，检查登录、模型路由与报告格式，可能消耗额度，不会将书库正文放入测试请求，也不写入报告。测试通过不代表能够识别所有矛盾。
 
-- **DSH** 使用 [headless 命令](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cli-help.md)，自动查找 DeepSeek Harness.app 内置的 dsh。模型留空沿用 headless 配置。Flash 预设传入 `deepseek-official/deepseek-flash`，需要对应的凭据和可用额度。也可以填已在 headless 配置过的 `provider/model`。单次临时补丁关闭内置文件、终端、网络和子任务工具，使用只读权限。自定义插件和 DSH 自身的会话留存由其配置决定。
+- **DSH** 使用 [headless 命令](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cli-help.md)，自动查找 DeepSeek Harness.app 内置的 dsh。在「简易 CLI」选择「DSH 桌面账号」，或在分步任务和调度台的「选模型」中选择 `deepseek-account/deepseek-flash`，可使用已登录的 DeepSeek Harness 桌面账号。此模式仅为本次进程启用认证组件，叙炉不读取密钥，不改写用户配置。模型留空沿用 headless 配置。Flash 预设传入 `deepseek-official/deepseek-flash`，需要对应的凭据和可用额度。也可以填已在 headless 配置过的 `provider/model`。单次临时补丁关闭内置文件、终端、网络和子任务工具，使用只读权限。自定义插件和 DSH 自身的会话留存由其配置决定。
 - **WorkBuddy Code** 使用腾讯的 [CodeBuddy CLI](https://www.codebuddy.cn/docs/cli/quickstart)。点「登录 WorkBuddy Code」打开终端，按提示用原账号登录，必要时输入 `/login`。按 [腾讯国内个人版说明](https://www.codebuddy.cn/docs/workbuddy/Pricing)，WorkBuddy 与 WorkBuddy Code 同账号共享积分。快捷选项使用客户端默认模型。旧分工中的 `fast-model` 会保留，可通过「选模型」替换。积分消耗以客户端为准。CLI 禁用内置工具、外部 MCP 和会话持久化，仅读取最终成功结果。
 - **Ollama** 要离线使用，请选本机已经下载的模型。叙炉不检测远程服务价格或自动更换客户端。
 - 只查正文或只查细纲时仅调用校验员。完整任务先调用低成本校验员预检，通过后用高质量主笔生成一份候选稿，再由校验员复核。两种角色可用不同的客户端或同一客户端的不同模型。请按自己的套餐选择，程序不会查询价格。模型名留空使用客户端默认模型，Ollama 需填已安装的模型名。

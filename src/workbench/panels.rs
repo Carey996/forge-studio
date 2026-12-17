@@ -531,7 +531,7 @@ impl Studio {
         {
             info(
                 ui,
-                "DSH 使用 headless 配置，留空沿用该配置。Flash 预设使用 DeepSeek 官方模型，须有相应授权和额度。",
+                "DSH 留空沿用 Headless 配置。Flash 预设使用 API Key。使用桌面账号请在「选模型」选择 deepseek-account/deepseek-flash。",
             );
         }
         if f.agent.reviewer == "gemini"
@@ -642,8 +642,10 @@ impl Studio {
         self.next_mcp_seq += 1;
         let seq = self.next_mcp_seq;
         self.form.mcp_seq = seq;
-        if op != "status" {
-            self.form.mcp_results = Value::Null;
+        self.form.mcp_results = Value::Null;
+        self.form.mcp_verify = Value::Null;
+        if op == "status" {
+            self.form.mcp_status = json!({});
         }
         if blocking {
             self.error.clear();
@@ -690,6 +692,13 @@ impl Studio {
             });
         });
     }
+    fn mcp_failure_status(outcome: &str, error: &str) -> Value {
+        json!({
+            "status": if outcome == "conflict" { "conflict" } else { "error" },
+            "outcome": outcome,
+            "error": error,
+        })
+    }
     pub(super) fn mcp_reply(&mut self, op: &str, reply: Value) {
         if op == "verify" {
             if reply["ok"] == true {
@@ -704,6 +713,10 @@ impl Studio {
             self.error = "未知的接入操作".into();
             return;
         }
+        self.form.mcp_verify = Value::Null;
+        if op == "status" {
+            self.form.mcp_status = json!({});
+        }
         let mut results = reply["results"].as_array().cloned().unwrap_or_default();
         let mut first_error = String::new();
         let expected = match op {
@@ -715,7 +728,7 @@ impl Studio {
             let role = s(&item["role"]).to_string();
             if !MCP_ROLES.iter().any(|r| r.0 == role.as_str()) {
                 let error = "角色无效".to_string();
-                *item = json!({"role":role,"ok":false,"error":error});
+                *item = json!({"role":role,"ok":false,"outcome":"invalid","error":error});
                 if first_error.is_empty() {
                     first_error = error;
                 }
@@ -736,21 +749,37 @@ impl Studio {
                         "客户端返回了无法识别的连接状态"
                     }
                     .to_string();
-                    self.form.mcp_status[role.as_str()] =
-                        json!({"status":"error","error":error});
-                    *item = json!({"role":role,"ok":false,"error":error});
+                    let outcome = if status == "conflict" && expected.is_some() {
+                        "conflict"
+                    } else if op == "status" {
+                        "read"
+                    } else {
+                        "unknown"
+                    };
+                    self.form.mcp_status[role.as_str()] = Self::mcp_failure_status(outcome, &error);
+                    *item = json!({"role":role,"ok":false,"outcome":outcome,"error":error});
                     if first_error.is_empty() {
                         first_error = error;
                     }
                 }
             } else {
                 let error = s(&item["error"]).to_string();
-                self.form.mcp_status[role.as_str()] =
-                    json!({"status":"error","error":error});
+                let outcome = if op == "status" {
+                    "read"
+                } else if item["outcome"] == "conflict" {
+                    "conflict"
+                } else {
+                    "unknown"
+                };
+                self.form.mcp_status[role.as_str()] = Self::mcp_failure_status(outcome, &error);
+                item["outcome"] = json!(outcome);
                 if first_error.is_empty() {
                     first_error = error;
                 }
             }
+        }
+        if op == "status" && results.is_empty() && first_error.is_empty() {
+            first_error = "未返回角色检测结果，请重新检测".into();
         }
         if op == "status" {
             if !first_error.is_empty() {
@@ -759,8 +788,17 @@ impl Studio {
         } else {
             self.form.mcp_results = json!({"op":op,"results":results});
             if !first_error.is_empty() {
-                self.error = first_error;
+                self.notice.clear();
+                let unknown = list(&self.form.mcp_results["results"])
+                    .iter()
+                    .find(|item| item["outcome"] == "unknown");
+                self.error = if let Some(item) = unknown {
+                    format!("MCP 操作结果未知，请重新检测。{}", s(&item["error"]))
+                } else {
+                    first_error
+                };
             } else if results.is_empty() {
+                self.notice.clear();
                 self.error = "没有可处理的角色".into();
             } else {
                 self.notice = "MCP 配置已按所选角色更新".into();
@@ -829,9 +867,10 @@ impl Studio {
                 Some(value) if value["status"] == "conflict" => {
                     ("配置冲突或已禁用，未修改", 0xb34426)
                 }
-                Some(value) if value["status"] == "error" => {
-                    ("检测失败，未修改", 0xb34426)
+                Some(value) if value["status"] == "error" && value["outcome"] == "unknown" => {
+                    ("操作结果未知，请重新检测", 0xb34426)
                 }
+                Some(value) if value["status"] == "error" => ("检测失败，请重新检测", 0xb34426),
                 _ => ("正在读取当前作品配置…", 0x867f72),
             };
             ui.row().w_fill().gap(10).children(|ui| {
@@ -919,6 +958,10 @@ impl Studio {
                 }
                 if ui.button("重新检测").ghost().clicked() {
                     f.ide.installed = ide::installed();
+                    f.mcp_status = json!({});
+                    f.mcp_results = Value::Null;
+                    f.mcp_verify = Value::Null;
+                    f.mcp_remove = false;
                     status_refresh = true;
                 }
                 if f.client == "codebuddy-ide" && f.ide.installed && writer_on && reviewer_on {
@@ -993,6 +1036,7 @@ impl Studio {
                     .find(|r| r.0 == role)
                     .map(|r| r.1)
                     .unwrap_or(role);
+                let outcome = s(&item["outcome"]);
                 let (text, color) = if item["ok"] == true {
                     (
                         if op == "connect" {
@@ -1002,8 +1046,10 @@ impl Studio {
                         },
                         0x347454,
                     )
-                } else {
+                } else if matches!(outcome, "conflict" | "invalid") {
                     ("失败，未修改该角色配置", 0xb34426)
+                } else {
+                    ("操作结果未知，请重新检测", 0xb34426)
                 };
                 let detail = if item["ok"] == true {
                     format!("{label} · {text}")
@@ -1014,6 +1060,15 @@ impl Studio {
                     .text_size(13)
                     .text_color(Color::hex(color))
                     .w_fill();
+            }
+            if list(&f.mcp_results["results"])
+                .iter()
+                .any(|item| item["ok"] != true && item["outcome"] == "unknown")
+            {
+                info(
+                    ui,
+                    "存在结果未知的操作，无法确认配置是否已修改。请点击「重新检测」核对当前作品的实际状态。",
+                );
             }
         }
         if access {
@@ -1167,6 +1222,59 @@ mod tests {
         assert!(app.form.mcp_status.get("admin").is_none());
         assert!(!app.error.is_empty());
         assert!(app.notice.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn mcp_failures_distinguish_conflict_from_unknown_and_drop_stale_state() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        crate::support::seed(dir.path())?;
+        let mut app = Studio::new(dir.path().into())?;
+        app.form.mcp_status = json!({
+            "writer":{"status":"on"},
+            "reviewer":{"status":"on"},
+            "reader":{"status":"on"}
+        });
+        app.form.mcp_results = json!({"op":"connect","results":[]});
+        app.form.mcp_verify = json!({"verified":true});
+        app.mcp_reply(
+            "disconnect",
+            json!({"results":[
+                {"role":"writer","ok":false,"outcome":"conflict","error":"同名连接已禁用或配置不同，未修改。请在客户端核对。"},
+                {"role":"reviewer","ok":false,"error":"客户端已执行操作，但回读配置未确认，请刷新后核对"}
+            ]}),
+        );
+        assert_eq!(app.form.mcp_status["writer"]["status"], "conflict");
+        assert_eq!(app.form.mcp_results["results"][0]["outcome"], "conflict");
+        assert_eq!(app.form.mcp_status["reviewer"]["status"], "error");
+        assert_eq!(app.form.mcp_status["reviewer"]["outcome"], "unknown");
+        assert_eq!(app.form.mcp_results["results"][1]["outcome"], "unknown");
+        assert!(app.form.mcp_verify.is_null());
+        assert!(app.error.contains("操作结果未知"));
+        assert!(app.error.contains("重新检测"));
+        assert!(app.error.contains("回读配置未确认"));
+        assert!(app.notice.is_empty());
+
+        app.error.clear();
+        app.mcp_reply(
+            "status",
+            json!({"results":[
+                {"role":"writer","ok":true,"reply":{"status":"off"}}
+            ]}),
+        );
+        assert_eq!(app.form.mcp_status["writer"]["status"], "off");
+        assert!(app.form.mcp_status.get("reviewer").is_none());
+        assert!(app.form.mcp_status.get("reader").is_none());
+
+        app.error.clear();
+        app.mcp_reply(
+            "status",
+            json!({"results":[
+                {"role":"writer","ok":false,"error":"模拟读取失败"}
+            ]}),
+        );
+        assert_eq!(app.form.mcp_status["writer"]["status"], "error");
+        assert_eq!(app.form.mcp_status["writer"]["outcome"], "read");
+        assert!(app.error.contains("模拟读取失败"));
         Ok(())
     }
 }

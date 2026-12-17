@@ -209,10 +209,15 @@ impl Studio {
                 .w_fill();
             if cli {
                 ui.text(format!("{} · {}",panel.runner.label(),if panel.auto_revision{"复核阻断后，自动将本次候选与对应报告交回同一 CLI 修订一次。含重新预检和复核，最多共 6 次调用。"}else{"复核阻断时停止，不会自动修订。"})).w_fill().font_semibold();
+                let model = if panel.runner == Runner::DshAccount {
+                    "DSH 桌面账号模型 deepseek-account/deepseek-flash"
+                } else {
+                    "默认模型"
+                };
                 info(
                     ui,
                     format!(
-                        "将通过 {} 的默认模型逐步处理以上内容及本次结果，可能消耗额度。限 20 分钟，关闭或停止即撤销。不会发送给 IDE 或自动采纳。",
+                        "将通过 {} 的{model}逐步处理以上内容及本次结果，可能消耗额度。限 20 分钟，关闭或停止即撤销。不会发送给 IDE 或自动采纳。",
                         panel.exe.as_ref().unwrap().display()
                     ),
                 );
@@ -282,7 +287,7 @@ impl Studio {
             }
             info(
                 ui,
-                "预览授权后，叙炉自动执行预检 → 候选 → 复核，无需复制。使用临时目录和所选 CLI 的默认模型，可能消耗额度。检测到程序不代表已登录。",
+                "预览授权后，叙炉自动执行预检 → 候选 → 复核，无需复制。使用临时目录和所选 CLI 的默认或账号模型，可能消耗额度。检测到程序不代表已登录。",
             );
             if panel.runner == Runner::CodeBuddy {
                 ui.checkbox(&mut panel.final_only, "仅接收最终结果（旧版 CLI 兼容）");
@@ -301,6 +306,10 @@ impl Studio {
                 Runner::Dsh => info(
                     ui,
                     "通过 DSH headless 临时禁用内置文件、终端、联网及 MCP 工具。请仅使用可信的标准配置。",
+                ),
+                Runner::DshAccount => info(
+                    ui,
+                    "DSH 桌面账号模式复用三个桌面认证组件和已登录凭据，不复制或保存密钥；模型路由为 deepseek-account/deepseek-flash，仍临时禁用内置文件、终端、联网及 MCP 工具。",
                 ),
                 Runner::Claude => info(
                     ui,
@@ -449,5 +458,18 @@ impl Studio {
             self.client(op);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod runner_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_account_mode_is_selectable_for_dsh() {
+        assert!(Runner::ALL.contains(&Runner::DshAccount));
+        assert_eq!(Runner::DshAccount.id(), "dsh");
+        assert_eq!(Runner::DshAccount.label(), "DSH 桌面账号");
+        assert_eq!(Runner::Dsh.label(), "DSH Headless");
     }
 }

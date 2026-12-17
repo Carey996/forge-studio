@@ -8,16 +8,23 @@ pub enum Runner {
     Gemini,
     Claude,
     Dsh,
+    DshAccount,
 }
 
 impl Runner {
-    pub const ALL: [Self; 4] = [Self::CodeBuddy, Self::Gemini, Self::Claude, Self::Dsh];
+    pub const ALL: [Self; 5] = [
+        Self::CodeBuddy,
+        Self::Gemini,
+        Self::Claude,
+        Self::Dsh,
+        Self::DshAccount,
+    ];
     pub fn id(self) -> &'static str {
         match self {
             Self::CodeBuddy => "codebuddy",
             Self::Gemini => "gemini",
             Self::Claude => "claude",
-            Self::Dsh => "dsh",
+            Self::Dsh | Self::DshAccount => "dsh",
         }
     }
     pub fn label(self) -> &'static str {
@@ -26,6 +33,7 @@ impl Runner {
             Self::Gemini => "Gemini CLI",
             Self::Claude => "Claude Code",
             Self::Dsh => "DSH Headless",
+            Self::DshAccount => "DSH 桌面账号",
         }
     }
 
@@ -94,9 +102,14 @@ impl Runner {
                         "根据标准输入返回指定的 JSON，不使用工具。",
                     ]);
             }
-            Self::Dsh => {
+            Self::Dsh | Self::DshAccount => {
+                let model = if self == Self::DshAccount {
+                    crate::local::DSH_ACCOUNT_MODEL
+                } else {
+                    ""
+                };
                 let patch = dir.join("chapter.patch.yml");
-                let mut overlay = crate::local::dsh_patch("");
+                let mut overlay = crate::local::dsh_patch(model);
                 for name in [
                     "agent-instructions",
                     "skill-filesystem",
@@ -130,5 +143,73 @@ impl Runner {
             return Ok(v["result"].as_str().context("缺少最终结果")?.to_owned());
         }
         crate::local::answer(self.id(), ok, out, err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(cmd: &Command) -> Vec<String> {
+        cmd.get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn dsh_account_runner_reuses_desktop_auth_without_losing_tool_restrictions() -> Result<()> {
+        assert_eq!(Runner::DshAccount.id(), "dsh");
+        assert_ne!(Runner::DshAccount.label(), Runner::Dsh.label());
+        assert!(Runner::ALL.contains(&Runner::DshAccount));
+        let dir = tempfile::tempdir()?;
+        let mut cmd = Command::new("dsh");
+        Runner::DshAccount.configure(&mut cmd, dir.path(), false)?;
+        let args = args(&cmd);
+        let prefix: Vec<&str> = args[..3].iter().map(String::as_str).collect();
+        assert_eq!(prefix, vec!["--profile", "headless", "--patch"]);
+        let suffix: Vec<&str> = args[4..].iter().map(String::as_str).collect();
+        assert_eq!(
+            suffix,
+            vec![
+                "--permission-mode",
+                "read-only",
+                "--approval-policy",
+                "never",
+                "-"
+            ]
+        );
+        let patch = fs::read_to_string(dir.path().join("chapter.patch.yml"))?;
+        for component in ["credentials", "authorization", "deepseek-account"] {
+            assert!(
+                patch.contains(&format!("- id: {component}\n")),
+                "{component}"
+            );
+        }
+        for tool in [
+            "tool-fs",
+            "tool-bash",
+            "tool-web",
+            "mcp-resources",
+            "session-persistence-jsonl",
+        ] {
+            assert!(
+                patch.contains(&format!("- id: {tool}\n  disabled: true\n")),
+                "{tool}"
+            );
+        }
+        assert!(patch.contains("provider: 'deepseek-account'\n    model: 'deepseek-flash'"));
+        Ok(())
+    }
+
+    #[test]
+    fn default_dsh_runner_keeps_headless_without_account_components() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut cmd = Command::new("dsh");
+        Runner::Dsh.configure(&mut cmd, dir.path(), false)?;
+        let patch = fs::read_to_string(dir.path().join("chapter.patch.yml"))?;
+        assert!(!patch.contains("deepseek-account"));
+        assert!(!patch.contains("agent-default-model"));
+        assert!(patch.contains("- id: tool-fs\n  disabled: true\n"));
+        Ok(())
     }
 }

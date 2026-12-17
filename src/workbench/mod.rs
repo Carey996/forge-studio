@@ -462,6 +462,9 @@ impl Studio {
             match ev {
                 Event::Progress(v) => self.task_progress(v)?,
                 Event::Client(r) => {
+                    if self.panel == Some(Panel::Mcp) && self.form.ide.page == ide::Page::Manual {
+                        continue;
+                    }
                     self.busy = false;
                     let reply = r?;
                     if self.form.ide.active {

@@ -46,7 +46,7 @@ pub(super) fn installed() -> bool {
     .any(|p| std::path::Path::new(p).is_file())
 }
 
-#[derive(Default, PartialEq, Clone, Copy)]
+#[derive(Default, PartialEq, Clone, Copy, Debug)]
 pub(super) enum Page {
     #[default]
     Setup,
@@ -66,8 +66,15 @@ pub(super) struct Setup {
 
 impl Studio {
     pub(super) fn manual_fallback(&mut self) -> Result<()> {
-        self.show(Panel::Mcp)?;
+        // Manual transfer has no client. Reset the sequence so late status replies are ignored.
+        ensure!(!self.busy, "请先等待当前操作完成");
+        self.save()?;
+        self.form = Form::default();
+        self.form.mcp_status = json!({});
         self.form.ide.page = Page::Manual;
+        self.panel = Some(Panel::Mcp);
+        self.error.clear();
+        self.notice.clear();
         Ok(())
     }
 

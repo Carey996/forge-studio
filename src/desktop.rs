@@ -152,6 +152,9 @@ pub fn handle(root: &Path, a: &Value) -> Result<Value> {
         )?
     } else {
         let b = s.read(id)?;
+        if op == "poll" {
+            return Ok(json!({"serial":b.serial,"workspace":s.workspace_view(id)}));
+        }
         let mut n = requested.unwrap_or(b.chapters.len());
         if op == "create" {
             n = 1;
@@ -161,7 +164,6 @@ pub fn handle(root: &Path, a: &Value) -> Result<Value> {
         }
         let c = b.chapter(n)?;
         match op {
-            "poll" => return Ok(json!({"serial":b.serial,"workspace":s.workspace_view(id)})),
             "bind_workspace" | "workspace_export" | "workspace_open" => {
                 b.expect(a["epoch"].as_u64().context("请刷新作品")?)?;
                 let current = s.workspace_view(id);

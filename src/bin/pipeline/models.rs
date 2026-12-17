@@ -68,7 +68,11 @@ pub(super) fn list(cli: &str) -> Result<()> {
             )?)?;
             let mut ids = Vec::new();
             deepseek(&schema, &mut ids);
-            ("DSH 官方模型 · 自定义供应商请手填 provider/model", ids)
+            ids.push(local::DSH_ACCOUNT_MODEL.to_owned());
+            (
+                "DSH · deepseek-account 使用桌面账号，裸模型名使用官方 API Key",
+                ids,
+            )
         }
         "claude" => {
             let init = json!({"type":"control_request","request_id":"forge","request":{"subtype":"initialize"}});
