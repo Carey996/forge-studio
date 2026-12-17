@@ -1,15 +1,15 @@
 // Templates remain ordinary Markdown. A source pointer pins an immutable
 // revision in this book without copying a private title or text into a draft.
-use super::{PLANNING, RESEARCH};
+use super::materials::MaterialScope;
 
 pub(super) struct Module {
     pub description: &'static str,
     pub templates: [(&'static str, &'static str); 3],
 }
 
-pub(super) fn module(panel: &str) -> Option<Module> {
-    Some(match panel {
-        PLANNING => Module {
+pub(super) fn module(scope: MaterialScope) -> Option<Module> {
+    Some(match scope {
+        MaterialScope::Planning => Module {
             description: "先确定读者和故事承诺，再安排冲突、转折和连载节奏。策划不会改写全书大纲。",
             templates: [
                 (
@@ -26,7 +26,7 @@ pub(super) fn module(panel: &str) -> Option<Module> {
                 ),
             ],
         },
-        RESEARCH => Module {
+        MaterialScope::Research => Module {
             description: "记录出处与核验结果，把可用的细节和仍有疑问的说法分开。保存后可据此创建策划。",
             templates: [
                 (
@@ -43,12 +43,12 @@ pub(super) fn module(panel: &str) -> Option<Module> {
                 ),
             ],
         },
-        _ => return None,
+        MaterialScope::Library => return None,
     })
 }
 
-pub(super) fn linked_draft(kind: &str, id: u64, version: u64) -> String {
-    let outline = if kind == PLANNING {
+pub(super) fn linked_draft(target: MaterialScope, id: u64, version: u64) -> String {
+    let outline = if target == MaterialScope::Planning {
         "## 可用的调研结论\n\n\n## 情节设计\n\n\n## 需要继续核实的细节\n"
     } else {
         "## 策划中的疑问\n\n\n## 来源与出处\n\n\n## 核验结果\n\n\n## 对策划的建议\n"

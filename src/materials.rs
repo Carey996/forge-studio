@@ -67,7 +67,7 @@ impl Store {
         let body = self.material_text(book, b, id, v)?;
         let r = &m.versions[v - 1];
         Ok(
-            json!({"id":id,"revision":m.revision(),"kind":r.kind,"title":r.title,"body":body,"shared":m.head().shared,"archived":m.head().archived,"dates":m.versions.iter().map(|v|v.at).collect::<Vec<_>>() }),
+            json!({"id":id,"revision":m.revision(),"kind":r.kind,"currentKind":m.head().kind,"title":r.title,"body":body,"shared":m.head().shared,"archived":m.head().archived,"dates":m.versions.iter().map(|v|v.at).collect::<Vec<_>>() }),
         )
     }
     pub(crate) fn export_materials(

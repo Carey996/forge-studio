@@ -117,9 +117,9 @@ impl Picker {
 impl Studio {
     pub(super) fn model_picker(&mut self, ui: &mut Ui<'_>) -> Result<()> {
         let f = &mut self.form;
-        let picker = f.picker.as_mut().unwrap();
+        let picker = f.agent.picker.as_mut().unwrap();
         if ui.button("返回配置").ghost().icon(I::ChevronLeft).clicked() {
-            f.picker = None;
+            f.agent.picker = None;
             return Ok(());
         }
         if let Some(rx) = &picker.pending {
@@ -204,18 +204,18 @@ impl Studio {
         }
         if let Some(id) = selected {
             if role == "api" {
-                f.api.draft.model = id;
+                f.agent.api.draft.model = id;
             } else if let Some(d) = &mut f.desk {
                 d.team.get_mut(role).context("角色已变更")?.model = id;
             } else {
                 match role {
-                    "writer" => f.writer_model = id,
-                    "reviewer" => f.review_model = id,
-                    "secondary" => f.secondary_model = id,
+                    "writer" => f.agent.writer_model = id,
+                    "reviewer" => f.agent.review_model = id,
+                    "secondary" => f.agent.secondary_model = id,
                     _ => anyhow::bail!("角色未找到"),
                 }
             }
-            f.picker = None;
+            f.agent.picker = None;
             self.error.clear();
         }
         Ok(())

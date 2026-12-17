@@ -1,11 +1,18 @@
 mod agents;
+#[cfg(unix)]
+mod chapter_task;
 mod dispatch;
 mod editor;
+mod ide;
 mod materials;
 mod models;
 mod panels;
 mod preparation;
+mod recycle;
 mod services;
+mod session;
+use session::*;
+mod tasks;
 mod workspace;
 use crate::jobs;
 use anyhow::{Context, Result, ensure};
@@ -14,12 +21,15 @@ use forge_studio::{cloud, connect, desktop, local};
 use novel_domain::{PLANNING, RESEARCH};
 use serde_json::{Value, json};
 use services::Documents;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::{
     path::PathBuf,
-    sync::{atomic::Ordering, mpsc},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
+use tasks::RunningTask;
 
 fn s(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
@@ -30,8 +40,12 @@ fn num(v: &Value) -> u64 {
 fn list(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
+#[cfg(all(test, unix))]
 fn blocked(v: &Value) -> bool {
-    list(v)
+    blocked_records(list(v))
+}
+fn blocked_records(records: &[Value]) -> bool {
+    records
         .iter()
         .any(|a| list(&a["issues"]).iter().any(|i| i["level"] == "block"))
 }
@@ -47,6 +61,13 @@ fn choices(values: &[(&str, &str)]) -> Vec<(String, String)> {
         .map(|(v, l)| (v.to_string(), l.to_string()))
         .collect()
 }
+pub(super) const MCP_ROLES: [(&str, &str, &str); 5] = [
+    ("reader", "读者", "只读 · 查阅书稿和资料"),
+    ("writer", "主笔", "提交候选稿"),
+    ("reviewer", "校验员", "预检与复核报告"),
+    ("planner", "策划", "直接修改大纲和共享资料"),
+    ("publisher", "投稿助手", "仅读取已定稿投稿包"),
+];
 fn info(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
     ui.text(text).muted().text_size(13).w_fill();
 }
@@ -64,6 +85,8 @@ fn icon(ui: &mut Ui<'_>, icon: I, label: &str) -> bool {
 
 #[derive(Default)]
 struct Form {
+    discard: bool,
+    agent: agents::AgentForm,
     name: String,
     plan: String,
     lore: String,
@@ -71,57 +94,129 @@ struct Form {
     workspace: Option<PathBuf>,
     version: usize,
     preview: Value,
-    clients: Vec<(String, String)>,
-    profiles: Vec<forge_studio::api::Profile>,
-    api: agents::ApiEditor,
-    picker: Option<models::Picker>,
     desk: Option<dispatch::Desk>,
-    secondary: String,
-    secondary_model: String,
-    parallel: bool,
-    writer: String,
-    reviewer: String,
-    writer_model: String,
-    review_model: String,
     role: String,
     client: String,
     status: String,
-    proposal: Option<u64>,
-}
-#[derive(Default)]
-struct Editor {
-    title: String,
-    outline: String,
-    body: String,
-    count: usize,
-    dirty: Option<Instant>,
-    failed: bool,
-    generation: u64,
-    locate: Option<String>,
+    mcp_path: String,
+    mcp_name: String,
+    mcp_roles: [bool; 5],
+    mcp_status: Value,
+    mcp_results: Value,
+    mcp_verify: Value,
+    mcp_seq: u64,
+    mcp_busy_seq: u64,
+    mcp_remove: bool,
+    return_panel: Option<Panel>,
+    ide: ide::Setup,
+    #[cfg(unix)]
+    chapter_task: chapter_task::Session,
 }
 enum Event {
     Progress(Value),
     Client(Result<Value>),
+    Mcp {
+        seq: u64,
+        op: &'static str,
+        reply: Value,
+    },
     Cloud(Result<Value>),
     MaterialSearch(Result<materials::Hits>),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Panel {
+    Library,
+    Materials,
+    Planning,
+    Research,
+    Settings,
+    Versions,
+    Cloud,
+    CodeBuddyIde,
+    LocalAgent,
+    Dispatch,
+    Mcp,
+    ApiManager,
+    NewBook,
+    NewChapter,
+    ImportBook,
+    DeleteBook,
+    DeleteChapter,
+    EditConflict,
+    CandidatePreview,
+    Publish,
+    Workspace,
+    ChapterTask,
+    Trash,
+}
+
+impl Panel {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Library => "我的书库",
+            Self::Materials => "作品资料",
+            Self::Planning => PLANNING,
+            Self::Research => RESEARCH,
+            Self::Settings => "故事设定",
+            Self::Versions => "版本记录",
+            Self::Cloud => "云文档",
+            Self::CodeBuddyIde => "单章临时授权",
+            Self::LocalAgent => "分步任务",
+            Self::Dispatch => "调度台",
+            Self::Mcp => "外部协作",
+            Self::ApiManager => "Agent 管理",
+            Self::NewBook => "新建作品",
+            Self::NewChapter => "新建章节",
+            Self::ImportBook => "导入书稿",
+            Self::DeleteBook => "删除作品",
+            Self::DeleteChapter => "删除章节",
+            Self::EditConflict => "编辑冲突",
+            Self::CandidatePreview => "候选稿预览",
+            Self::Publish => "投稿",
+            Self::Workspace => "工作区",
+            Self::ChapterTask => "简易 CLI",
+            Self::Trash => "回收站",
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            Self::ChapterTask => "自动创作 · 简易 CLI",
+            Self::CodeBuddyIde => "外部协作 · 单章临时授权",
+            Self::LocalAgent => "自动创作 · 分步任务",
+            Self::Dispatch => "自动创作 · 调度台",
+            Self::Mcp => "外部协作 · 按作品 MCP",
+            Self::ApiManager => "Agent 管理",
+            _ => self.label(),
+        }
+    }
+    fn wide(self) -> bool {
+        matches!(
+            self,
+            Self::Cloud
+                | Self::CodeBuddyIde
+                | Self::ChapterTask
+                | Self::LocalAgent
+                | Self::Mcp
+                | Self::Materials
+                | Self::Planning
+                | Self::Research
+                | Self::Dispatch
+                | Self::ApiManager
+        )
+    }
 }
 pub struct Studio {
     root: PathBuf,
     registry: forge_studio::api::Registry,
     state: Value,
-    edit: Editor,
-    tabs: Vec<u64>,
-    filter: String,
-    reveal_chapter: bool,
-    focus: bool,
-    expanded: bool,
-    proposals: bool,
+    lists: BookLists,
+    session: EditorSession,
     left: f32,
     right: f32,
     font: u32,
     cover: Bitmap,
     pub(super) logo: Bitmap,
-    panel: &'static str,
+    panel: Option<Panel>,
     form: Form,
     docs: Documents,
     materials: materials::Library,
@@ -130,8 +225,8 @@ pub struct Studio {
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     remote: mpsc::Sender<Value>,
-    worker: Option<jobs::Cancel>,
-    progress: String,
+    worker: Option<RunningTask>,
+    next_mcp_seq: u64,
     busy: bool,
     last_poll: Instant,
 }
@@ -154,19 +249,18 @@ impl Studio {
             registry: forge_studio::api::Registry::user()?,
             root,
             state: Value::Null,
-            edit: Editor::default(),
-            tabs: vec![],
-            filter: String::new(),
-            reveal_chapter: true,
-            focus: false,
-            expanded: true,
-            proposals: false,
+            lists: BookLists::default(),
+            session: EditorSession {
+                reveal_chapter: true,
+                expanded: true,
+                ..Default::default()
+            },
             left: 245.,
             right: 324.,
             font: 18,
             cover: Bitmap::from_png(include_bytes!("../../assets/cover.png")).unwrap(),
             logo: Bitmap::from_png(include_bytes!("../../assets/icon.png")).unwrap(),
-            panel: "",
+            panel: None,
             form: Form::default(),
             docs: Documents::default(),
             materials: Default::default(),
@@ -176,82 +270,124 @@ impl Studio {
             rx,
             remote,
             worker: None,
-            progress: String::new(),
+            next_mcp_seq: 0,
             busy: false,
             last_poll: Instant::now(),
         };
-        app.receive(state);
+        app.receive(state)?;
         Ok(app)
     }
-    fn receive(&mut self, state: Value) {
-        if state["book"].is_null() {
-            self.tabs.clear();
-            self.edit = Editor::default();
+    fn snapshot(&self) -> Result<Snapshot<'_>> {
+        Snapshot::with_lists(&self.state, Some(&self.lists))
+    }
+    fn scope(&self) -> Result<Scope> {
+        Ok(self.snapshot()?.require_book()?.scope)
+    }
+    fn is_empty(&self) -> bool {
+        matches!(self.state.get("book"), None | Some(Value::Null))
+    }
+    fn receive(&mut self, state: Value) -> Result<()> {
+        let lists = BookLists::read(&state)?;
+        let snapshot = Snapshot::with_lists(&state, Some(&lists))?;
+        let empty = snapshot.book.is_none();
+        if empty {
+            self.session.tabs.clear();
+            self.session.clear_editor();
+            self.lists = lists;
             self.state = state;
-            return;
+            return Ok(());
         }
-        let n = num(&state["chapter"]);
-        let book = state["book"] != self.state["book"];
-        let changed = book || state["chapter"] != self.state["chapter"];
-        if book {
-            self.tabs.clear();
-            self.filter.clear();
+        let book = snapshot.require_book()?;
+        let scope = book.scope;
+        let (book_changed, changed, draft_changed) = if self.state.is_null() {
+            (true, true, true)
+        } else {
+            let old = Snapshot::with_lists(&self.state, Some(&self.lists))?;
+            let previous = old.book.as_ref();
+            let old_book = previous.map(|b| b.scope.book);
+            let old_chapter = previous.map(|b| b.scope.chapter);
+            let book_changed = old_book != Some(scope.book);
+            let changed = book_changed || old_chapter != Some(scope.chapter);
+            let draft_changed = previous.is_none_or(|b| b.draft != book.draft);
+            (book_changed, changed, draft_changed)
+        };
+        if book_changed {
+            self.session.tabs.clear();
+            self.session.filter.clear();
         }
         if changed {
-            self.reveal_chapter = true;
-            self.proposals = !list(&state["candidates"]).is_empty();
+            self.session.reveal_chapter = true;
+            self.session.proposals = !book.candidates.is_empty();
         }
-        if !self.tabs.contains(&n) {
-            self.tabs.push(n);
+        self.session
+            .tabs
+            .retain(|tab| *tab <= book.toc.len() as u64);
+        if !self.session.tabs.contains(&scope.chapter) {
+            self.session.tabs.push(scope.chapter);
         }
-        let d = &state["draft"];
-        if changed || self.state["draft"] != *d || self.edit.dirty.is_some() {
-            self.edit = Editor {
-                generation: self.edit.generation + 1,
-                title: s(&d["title"]).into(),
-                outline: s(&d["outline"]).into(),
-                body: s(&d["body"]).into(),
-                count: count(s(&d["body"])),
-                ..Default::default()
-            };
+        if changed || draft_changed || self.session.dirty.is_some() {
+            self.session.load_draft(&book.draft);
         }
+        self.lists = lists;
         self.state = state;
+        Ok(())
     }
-    fn scoped(&self, mut a: Value) -> Value {
-        for k in ["book", "chapter", "epoch"] {
-            if a[k].is_null() {
-                a[k] = self.state[k].clone();
+    fn scoped(&self, a: Value) -> Result<Value> {
+        let snapshot = self.snapshot()?;
+        if let Some(book) = snapshot.book.as_ref() {
+            return book.scope.fill(a);
+        }
+        ensure!(a.is_object(), "书稿请求必须是 JSON 对象");
+        let mut a = a;
+        for key in ["book", "chapter", "epoch"] {
+            let missing = match a.get(key) {
+                None => true,
+                Some(value) => value.is_null(),
+            };
+            if missing {
+                a[key] = Value::Null;
             }
         }
-        a
+        Ok(a)
     }
     fn request(&self, a: Value) -> Result<Value> {
-        desktop::handle(&self.root, &self.scoped(a))
+        desktop::handle(&self.root, &self.scoped(a)?)
     }
     fn change(&mut self, a: Value) -> Result<()> {
         let state = self.request(a)?;
-        self.receive(state);
-        self.panel = "";
+        self.receive(state)?;
+        self.panel = None;
         Ok(())
     }
     fn save(&mut self) -> Result<()> {
-        if self.edit.dirty.is_none() {
+        if self.session.dirty.is_none() {
             return Ok(());
         }
-        let e = &self.edit;
+        let e = &self.session;
         let r =
             self.request(json!({"op":"save","title":e.title,"body":e.body,"outline":e.outline}));
         match r {
             Ok(v) => {
+                let lists = match BookLists::read(&v).and_then(|lists| {
+                    Snapshot::with_lists(&v, Some(&lists))?.require_book()?;
+                    Ok(lists)
+                }) {
+                    Ok(lists) => lists,
+                    Err(error) => {
+                        self.session.failed = true;
+                        return Err(error);
+                    }
+                };
+                self.lists = lists;
                 self.state = v;
-                self.edit.dirty = None;
-                self.edit.failed = false;
+                self.session.dirty = None;
+                self.session.failed = false;
                 Ok(())
             }
             Err(err) => {
-                self.edit.failed = true;
+                self.session.failed = true;
                 if err.to_string().contains("书稿已变化") {
-                    self.panel = "编辑冲突";
+                    self.panel = Some(Panel::EditConflict);
                 }
                 Err(err)
             }
@@ -261,98 +397,60 @@ impl Studio {
         self.save()?;
         self.change(json!({"op":"load","chapter":n}))
     }
-    fn show(&mut self, panel: &'static str) -> Result<()> {
+    fn show(&mut self, panel: Panel) -> Result<()> {
         self.save()?;
         self.form = Form::default();
         self.error.clear();
-        self.panel = panel;
-        let f = &mut self.form;
+        self.panel = Some(panel);
         match panel {
-            "作品资料" | PLANNING | RESEARCH => {
+            Panel::Trash => {
+                self.form.preview = self.request(json!({"op":"trash_list"}))?;
+            }
+            Panel::Materials | Panel::Planning | Panel::Research => {
                 self.materials = materials::Library::for_panel(panel)
             }
-            "故事设定" => {
-                f.name = s(&self.state["name"]).into();
-                f.plan = s(&self.state["plan"]).into();
-                f.lore = s(&self.state["lore"]).into();
+            Panel::Settings => {
+                let (name, plan, lore) = {
+                    let snapshot = self.snapshot()?;
+                    let book = snapshot.require_book()?;
+                    (
+                        book.name.to_owned(),
+                        book.plan.to_owned(),
+                        book.lore.to_owned(),
+                    )
+                };
+                self.form.name = name;
+                self.form.plan = plan;
+                self.form.lore = lore;
             }
-            "版本记录" => {
-                let i = list(&self.state["versions"]).len() - 1;
+            Panel::Versions => {
+                let i = {
+                    let snapshot = self.snapshot()?;
+                    snapshot
+                        .require_book()?
+                        .versions
+                        .len()
+                        .checked_sub(1)
+                        .context("暂无历史版本")?
+                };
                 self.preview(i)?;
             }
-            "云文档" => {
+            Panel::Cloud => {
                 self.docs = Documents::new();
                 self.cloud(json!({"action":"services"}))?;
             }
-            "本地 Agent" | "调度台" | "MCP 接入" => {
-                let a = local::options(&self.root);
-                f.clients = list(&a["names"])
-                    .iter()
-                    .map(s)
-                    .filter(|v| {
-                        panel != "MCP 接入"
-                            || matches!(*v, "codex" | "claude" | "codebuddy" | "gemini")
-                    })
-                    .map(|v| (v.into(), local::label(v).into()))
-                    .collect();
-                if panel != "MCP 接入" {
-                    match self.registry.list() {
-                        Ok(profiles) => f.profiles = profiles,
-                        Err(e) => self.error = e.to_string(),
-                    }
-                    f.update_choices();
-                }
-                let pick = |role: &str| {
-                    let old = s(&a["saved"][role]["cli"]);
-                    if panel != "MCP 接入" && old.starts_with("api:") {
-                        return old.to_owned();
-                    }
-                    f.clients
-                        .iter()
-                        .find(|(v, _)| v == old)
-                        .or(f.clients.first())
-                        .map(|a| a.0.clone())
-                        .unwrap_or_default()
-                };
-                f.writer = pick("writer");
-                f.reviewer = pick("reviewer");
-                if a["saved"]["writer"]["cli"] == f.writer {
-                    f.writer_model = s(&a["saved"]["writer"]["model"]).into();
-                }
-                if a["saved"]["reviewer"]["cli"] == f.reviewer {
-                    f.review_model = s(&a["saved"]["reviewer"]["model"]).into();
-                } else if a["saved"]["reviewer"].is_null() && f.clients.iter().any(|c| c.0 == "dsh")
-                {
-                    f.reviewer = "dsh".into();
-                    f.review_model = "deepseek-flash".into();
-                }
-                if panel != "MCP 接入" {
-                    f.parallel = a["saved"]["secondary"].is_object();
-                    f.secondary = pick("secondary");
-                    if a["saved"]["secondary"]["cli"] == f.secondary {
-                        f.secondary_model = s(&a["saved"]["secondary"]["model"]).into();
-                    }
-                    if !f.parallel {
-                        f.secondary = f
-                            .clients
-                            .iter()
-                            .find(|v| v.0 != f.reviewer)
-                            .map(|c| c.0.clone())
-                            .unwrap_or_else(|| f.reviewer.clone());
-                    }
-                    f.update_choices();
-                }
-                if panel == "调度台" {
-                    f.desk = Some(dispatch::Desk::load(
-                        &self.root,
-                        num(&self.state["book"]),
-                        f,
-                    )?);
-                }
-                f.client = f.clients.first().map(|a| a.0.clone()).unwrap_or_default();
-                f.role = "reader".into();
-                if panel == "MCP 接入" && !f.client.is_empty() {
-                    self.client("status");
+            #[cfg(unix)]
+            Panel::CodeBuddyIde => {
+                self.form.client = "codebuddy-ide".into();
+                self.form.ide.active = true;
+                self.client("status");
+            }
+            Panel::LocalAgent | Panel::Dispatch | Panel::Mcp | Panel::ApiManager => {
+                self.init_agent_panel(panel)?;
+                if panel == Panel::Dispatch {
+                    let book = self.scope()?.book;
+                    let desk = dispatch::Desk::load(&self.root, book, &self.form.agent)?;
+                    self.form.desk = Some(desk);
                 }
             }
             _ => (),
@@ -360,44 +458,33 @@ impl Studio {
         Ok(())
     }
     fn tick(&mut self, ui: &mut Ui<'_>) -> Result<()> {
-        if self.state["book"].is_null() {
-            if self.panel.is_empty() && self.last_poll.elapsed() >= Duration::from_secs(3) {
-                self.last_poll = Instant::now();
-                self.change(json!({"op":"load"}))?;
-            }
-            return Ok(());
-        }
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
-                Event::Progress(v) => {
-                    self.progress = format!("{} {}", s(&v["label"]), s(&v["line"]));
-                    if v["done"] == true {
-                        self.worker = None;
-                        if v["task"] == "flow"
-                            && v["book"] == self.state["book"]
-                            && self.panel == "调度台"
-                            && let Some(d) = &mut self.form.desk
-                        {
-                            d.refresh(&self.root, num(&self.state["book"]))?;
-                        }
-                        if v["task"] == "discover" {
-                            self.form.status = self.progress.clone();
-                        }
-                        if v["success"] == true {
-                            self.notice = self.progress.clone();
-                        } else {
-                            self.error = self.progress.clone();
-                        }
-                        self.last_poll = Instant::now() - Duration::from_secs(4);
-                    }
-                }
+                Event::Progress(v) => self.task_progress(v)?,
                 Event::Client(r) => {
                     self.busy = false;
-                    self.form.status = s(&r?["status"]).into();
+                    let reply = r?;
+                    if self.form.ide.active {
+                        self.form.ide.pair = reply;
+                        continue;
+                    }
+                    self.form.status = s(&reply["status"]).into();
+                    self.form.mcp_path = s(&reply["path"]).into();
+                    self.form.mcp_name = s(&reply["name"]).into();
+                }
+                Event::Mcp { seq, op, reply } => {
+                    if seq == self.form.mcp_seq {
+                        self.form.mcp_seq = 0;
+                        if self.form.mcp_busy_seq == seq {
+                            self.busy = false;
+                            self.form.mcp_busy_seq = 0;
+                        }
+                        self.mcp_reply(op, reply);
+                    }
                 }
                 Event::MaterialSearch(r) => {
                     self.busy = false;
-                    self.materials.hits = r?;
+                    self.materials.complete_search(r?);
                 }
                 Event::Cloud(r) => {
                     self.busy = false;
@@ -405,29 +492,47 @@ impl Studio {
                 }
             }
         }
-        if self.panel.is_empty() {
+        if self.is_empty() {
+            if self.panel.is_none() && self.last_poll.elapsed() >= Duration::from_secs(3) {
+                self.last_poll = Instant::now();
+                self.change(json!({"op":"load"}))?;
+            }
+            return Ok(());
+        }
+        if self.panel.is_none() {
             if ui.shortcut_pressed(Shortcut::command('s')) {
                 self.save()?;
                 self.notice = "已保存到本地".into();
             }
             if self
-                .edit
+                .session
                 .dirty
                 .is_some_and(|t| t.elapsed() >= Duration::from_millis(1600))
-                && !self.edit.failed
+                && !self.session.failed
             {
                 self.save()?;
             }
-            if self.last_poll.elapsed() >= Duration::from_secs(3) && self.edit.dirty.is_none() {
+            if self.last_poll.elapsed() >= Duration::from_secs(3) && self.session.dirty.is_none() {
                 self.last_poll = Instant::now();
                 let poll = self.request(json!({"op":"poll"}))?;
-                if poll["serial"] != self.state["serial"]
-                    || poll["workspace"] != self.state["workspace"]
-                {
-                    let old = list(&self.state["candidates"]).len();
+                let changed = {
+                    let snapshot = self.snapshot()?;
+                    let book = snapshot.require_book()?;
+                    poll.get("serial").and_then(Value::as_u64) != Some(book.serial)
+                        || poll.get("workspace") != self.state.get("workspace")
+                };
+                if changed {
+                    let old = {
+                        let snapshot = self.snapshot()?;
+                        snapshot.require_book()?.candidates.len()
+                    };
                     self.change(json!({"op":"load"}))?;
-                    if list(&self.state["candidates"]).len() > old {
-                        self.proposals = true;
+                    let now = {
+                        let snapshot = self.snapshot()?;
+                        snapshot.require_book()?.candidates.len()
+                    };
+                    if now > old {
+                        self.session.proposals = true;
                     }
                 }
             }
@@ -449,18 +554,19 @@ impl App for Studio {
             .gap(0)
             .bg(Color::hex(0xfffefa))
             .children(|ui| {
-                if self.state["book"].is_null() {
+                if self.is_empty() {
                     let r = self.welcome(ui);
                     self.handle(r);
                     return;
                 }
-                if !self.focus {
+                if !self.session.focus {
                     let r = self.toolbar(ui);
                     self.handle(r);
                     ui.separator();
                 }
-                if self.focus {
-                    self.editor(ui);
+                if self.session.focus {
+                    let r = self.editor(ui);
+                    self.handle(r);
                 } else {
                     let (mut l, mut r) = (self.left, self.right);
                     ui.resizable(&mut l)
@@ -474,34 +580,22 @@ impl App for Studio {
                                 .min(282)
                                 .max(470)
                                 .min_rest(420)
-                                .first(|ui| self.editor(ui))
+                                .first(|ui| {
+                                    let r = self.editor(ui);
+                                    self.handle(r);
+                                })
                                 .second(|ui| self.reports(ui));
                         });
                     (self.left, self.right) = (l, r);
                 }
             });
-        if !self.panel.is_empty() {
+        if let Some(panel) = self.panel {
             if !ui.is_dialog_open("panel") {
                 ui.open_dialog("panel");
             }
-            let name = self.panel;
             ui.sheet("panel")
-                .title(name)
-                .size(
-                    if matches!(
-                        name,
-                        "云文档"
-                            | "作品资料"
-                            | PLANNING
-                            | RESEARCH
-                            | "调度台"
-                            | "Agent 管理 · API 与 A2A"
-                    ) {
-                        720
-                    } else {
-                        600
-                    },
-                )
+                .title(panel.title())
+                .size(if panel.wide() { 720 } else { 600 })
                 .children(|ui| {
                     ui.row().w_fill().children(|ui| {
                         ui.spacer();
@@ -516,7 +610,7 @@ impl App for Studio {
                             self.close_sheet();
                         }
                     });
-                    ui.key(name, |ui| {
+                    ui.key(panel.label(), |ui| {
                         let r = self.dialog(ui);
                         self.handle(r);
                         if !self.error.is_empty() {
@@ -530,12 +624,16 @@ impl App for Studio {
                 self.close_sheet();
             }
         }
-        if self.panel.is_empty() {
+        if self.panel.is_none() {
+            #[cfg(unix)]
+            {
+                self.form.chapter_task.task = None;
+            }
             if ui.is_dialog_open("panel") {
                 ui.close_dialog("panel");
             }
             self.docs = Documents::default();
-            self.form.api = agents::ApiEditor::default();
+            self.form.agent.api = agents::ApiEditor::default();
             if !self.error.is_empty() {
                 ui.toast(std::mem::take(&mut self.error)).danger();
             }
@@ -546,7 +644,7 @@ impl App for Studio {
         ui.request_repaint_after(Duration::from_millis(
             if self.worker.is_some() || self.busy {
                 120
-            } else if self.edit.dirty.is_some() {
+            } else if self.session.dirty.is_some() {
                 400
             } else {
                 3000
@@ -554,8 +652,7 @@ impl App for Studio {
         ));
     }
     fn close_requested(&mut self, _: Window) -> bool {
-        if self.unsaved_material() {
-            self.materials.discard = true;
+        if self.guard_close() {
             return false;
         }
         if self.busy || self.worker.is_some() {
@@ -588,6 +685,27 @@ mod ui_tests {
         );
         Ok((dir, ui))
     }
+    #[cfg(unix)]
+    mod ide_tests;
+    #[test]
+    fn invalid_snapshot_keeps_active_session_and_cached_lists() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        let mut invalid = ui.app.state.clone();
+        invalid["epoch"] = Value::Null;
+        let before = ui.app.lists.toc.clone();
+        let draft = ui.app.session.body.clone();
+        assert!(
+            ui.app
+                .receive(invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("epoch")
+        );
+        let view = ui.app.snapshot()?;
+        assert!(std::sync::Arc::ptr_eq(&before, &view.require_book()?.toc));
+        assert_eq!(ui.app.session.body, draft);
+        Ok(())
+    }
     #[test]
     fn empty_library_can_import_cancel_and_create_first_book() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -599,8 +717,8 @@ mod ui_tests {
                 .fonts(cpui::FontSet::default()),
             app,
         );
-        assert!(ui.app.tabs.is_empty());
-        assert!(ui.find(Role::Button, "本地 Agent").is_none());
+        assert!(ui.app.session.tabs.is_empty());
+        assert!(ui.find(Role::Button, "自动创作").is_none());
         ui.click(Role::Button, "导入书稿");
         ui.frame();
         assert!(ui.find(Role::Button, "选择章节文件").is_some());
@@ -615,9 +733,9 @@ mod ui_tests {
         ui.frame();
         assert_eq!(ui.app.state["name"], "我的第一本书");
         assert_eq!(ui.app.state["book"], 1);
-        assert_eq!(ui.app.tabs, [1]);
+        assert_eq!(ui.app.session.tabs, [1]);
         assert_eq!(ui.app.state["draft"]["body"], "");
-        assert!(ui.find(Role::Button, "本地 Agent").is_some());
+        assert!(ui.find(Role::Button, "自动创作").is_some());
         Ok(())
     }
     #[test]
@@ -630,7 +748,7 @@ mod ui_tests {
             ui.frame();
             assert_eq!(num(&ui.app.state["chapter"]), n as u64);
         }
-        assert_eq!(ui.app.tabs.len(), 5);
+        assert_eq!(ui.app.session.tabs.len(), 5);
         ui.click(Role::Button, "定位原文");
         ui.frame();
         let long = "晚霞散去，桥上的灯一盏盏亮起来。\n".repeat(6000);
@@ -638,11 +756,11 @@ mod ui_tests {
         ui.type_text(&long);
         ui.frame();
         eprintln!("CPUI paste + frame {:?}", start.elapsed());
-        assert!(ui.app.edit.body.contains(&long));
+        assert!(ui.app.session.body.contains(&long));
         let start = Instant::now();
         ui.type_text("远处传来汽笛声。");
         eprintln!("CPUI edit {:?}", start.elapsed());
-        assert!(ui.app.edit.body.contains("远处传来汽笛声。"));
+        assert!(ui.app.session.body.contains("远处传来汽笛声。"));
         Ok(())
     }
     #[test]
@@ -670,7 +788,13 @@ mod ui_tests {
         r.record(Stage::Direct, "总编".into(), json!({"reason":"先查资料","research":true,"planning":true,"reverse":false,"revise":true,"assign":{"planner":"researcher"}}).to_string(),None);
         r.status = "done".into();
         forge_studio::store::Store::open(&ui.app.root)?.checkpoint(&r)?;
-        for action in ["调度台", "任务中心", "查看成果", "应用建议并检查分工"] {
+        for action in [
+            "自动创作",
+            "调度台",
+            "任务中心",
+            "查看成果",
+            "应用建议并检查分工",
+        ] {
             ui.click(Role::Button, action);
             ui.frame();
         }
@@ -706,8 +830,13 @@ mod ui_tests {
         r.outputs[0].at = r.at;
         r.note = "调研完成".into();
         forge_studio::store::Store::open(&ui.app.root)?.checkpoint(&r)?;
+        ui.click(Role::Button, "自动创作");
+        ui.frame();
         ui.click(Role::Button, "调度台");
         ui.frame();
+        let desk = ui.app.form.desk.as_mut().unwrap();
+        desk.team.get_mut("writer").unwrap().model = "尚未保存的分工".into();
+        assert!(desk.dirty());
         ui.click(Role::Button, "任务中心");
         ui.frame();
         ui.click(Role::Button, "查看成果");
@@ -717,11 +846,28 @@ mod ui_tests {
         }
         ui.click(Role::Button, "转为个人文档草稿");
         ui.frame();
-        assert_eq!(ui.app.panel, RESEARCH);
+        assert_eq!(ui.app.panel, Some(Panel::Research));
         assert!(ui.app.unsaved_material());
         assert_eq!(ui.app.state["materials"], json!([]));
+        ui.click(Role::Button, "关闭面板");
+        ui.frame();
+        ui.click(Role::Button, "放弃修改");
+        ui.frame();
+        assert_eq!(ui.app.panel, Some(Panel::Dispatch));
+        assert_eq!(
+            ui.app.form.desk.as_ref().unwrap().team["writer"].model,
+            "尚未保存的分工"
+        );
+        ui.click(Role::Button, "转为个人文档草稿");
+        ui.frame();
         ui.click(Role::Button, "保存文档");
         ui.frame();
+        assert_eq!(ui.app.panel, Some(Panel::Dispatch));
+        assert_eq!(
+            ui.app.form.desk.as_ref().unwrap().team["writer"].model,
+            "尚未保存的分工"
+        );
+        assert!(ui.app.guard_close());
         assert_eq!(ui.app.state["materials"][0]["shared"], false);
         assert_eq!(
             ui.app.request(json!({"op":"material","id":1}))?["body"],
@@ -734,6 +880,8 @@ mod ui_tests {
     fn opens_dispatch_and_registers_a2a_without_a_model() -> Result<()> {
         let (_dir, mut ui) = editor()?;
         ui.resize(1050, 680);
+        ui.click(Role::Button, "自动创作");
+        ui.frame();
         ui.click(Role::Button, "调度台");
         ui.frame();
         assert!(ui.find(Role::Button, "任务中心").is_some());
@@ -752,7 +900,7 @@ mod ui_tests {
                 .workflow(1)?
                 .is_some()
         );
-        ui.click(Role::Button, "Agent 管理");
+        ui.click(Role::Button, "打开 Agent 管理");
         ui.frame();
         ui.click(Role::Button, "添加 A2A");
         ui.frame();
@@ -774,26 +922,32 @@ mod ui_tests {
     #[test]
     fn presets_only_change_the_reviewer_and_can_be_saved_without_inference() -> Result<()> {
         let (_dir, mut ui) = editor()?;
-        ui.click(Role::Button, "本地 Agent");
-        ui.app.form.clients = local::CLIENTS
+        ui.click(Role::Button, "自动创作");
+        #[cfg(unix)]
+        {
+            ui.frame();
+            ui.click(Role::Button, "分步任务");
+            ui.frame();
+        }
+        ui.app.form.agent.clients = local::CLIENTS
             .iter()
             .map(|(key, label)| (key.to_string(), label.to_string()))
             .collect();
-        ui.app.form.writer = "codex".into();
-        ui.app.form.writer_model = "writer".into();
+        ui.app.form.agent.writer = "codex".into();
+        ui.app.form.agent.writer_model = "writer".into();
         ui.frame();
         ui.click(Role::Button, "DSH · Flash");
         ui.frame();
-        assert_eq!(ui.app.form.review_model, "deepseek-flash");
+        assert_eq!(ui.app.form.agent.review_model, "deepseek-flash");
         ui.click(Role::Button, "Gemini · Flash");
         ui.frame();
-        assert_eq!(ui.app.form.reviewer, "gemini");
-        assert_eq!(ui.app.form.review_model, "flash");
+        assert_eq!(ui.app.form.agent.reviewer, "gemini");
+        assert_eq!(ui.app.form.agent.review_model, "flash");
         assert!(ui.find(Role::Button, "登录 Gemini CLI").is_some());
         ui.click(Role::Button, "WorkBuddy · 默认");
         ui.frame();
-        assert!(ui.app.form.review_model.is_empty());
-        assert_eq!(ui.app.form.writer_model, "writer");
+        assert!(ui.app.form.agent.review_model.is_empty());
+        assert_eq!(ui.app.form.agent.writer_model, "writer");
         if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
             ui.assert_snapshot("agents");
         }
@@ -804,7 +958,7 @@ mod ui_tests {
             "codebuddy"
         );
         assert!(ui.app.worker.is_none());
-        ui.app.form.review_model = "--invalid".into();
+        ui.app.form.agent.review_model = "--invalid".into();
         ui.frame();
         ui.click(Role::Button, "测试校验员");
         ui.frame();
@@ -816,12 +970,18 @@ mod ui_tests {
     fn selecting_a_model_only_updates_the_requested_role() -> Result<()> {
         let (_dir, mut ui) = editor()?;
         ui.resize(1050, 680);
-        ui.click(Role::Button, "本地 Agent");
-        ui.app.form.clients = vec![("codebuddy".into(), "WorkBuddy Code".into())];
-        ui.app.form.reviewer = "codebuddy".into();
-        ui.app.form.writer = "codebuddy".into();
-        ui.app.form.writer_model = "writer".into();
-        ui.app.form.review_model = "fast-model".into();
+        ui.click(Role::Button, "自动创作");
+        #[cfg(unix)]
+        {
+            ui.frame();
+            ui.click(Role::Button, "分步任务");
+            ui.frame();
+        }
+        ui.app.form.agent.clients = vec![("codebuddy".into(), "WorkBuddy Code".into())];
+        ui.app.form.agent.reviewer = "codebuddy".into();
+        ui.app.form.agent.writer = "codebuddy".into();
+        ui.app.form.agent.writer_model = "writer".into();
+        ui.app.form.agent.review_model = "fast-model".into();
         ui.frame();
         assert_eq!(
             ui.all(Role::Button)
@@ -830,7 +990,7 @@ mod ui_tests {
                 .count(),
             2
         );
-        ui.app.form.picker = Some(models::Picker::fixture("reviewer"));
+        ui.app.form.agent.picker = Some(models::Picker::fixture("reviewer"));
         ui.frame();
         if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
             ui.assert_snapshot("model-picker");
@@ -841,11 +1001,11 @@ mod ui_tests {
         assert!(ui.find(Role::Button, "hy4std").is_none());
         ui.click(Role::Button, "hy4flash-free");
         ui.frame();
-        assert_eq!(ui.app.form.review_model, "hy4flash-free");
-        assert_eq!(ui.app.form.writer_model, "writer");
+        assert_eq!(ui.app.form.agent.review_model, "hy4flash-free");
+        assert_eq!(ui.app.form.agent.writer_model, "writer");
         assert!(ui.app.worker.is_none());
-        ui.app.show("调度台")?;
-        ui.app.form.picker = Some(models::Picker::fixture("researcher"));
+        ui.app.show(Panel::Dispatch)?;
+        ui.app.form.agent.picker = Some(models::Picker::fixture("researcher"));
         ui.frame();
         ui.click(Role::Button, "hy4std");
         ui.frame();
@@ -913,7 +1073,7 @@ mod ui_tests {
         ui.frame();
         ui.click(Role::Button, "据此策划");
         ui.frame();
-        assert_eq!(ui.app.panel, "创作策划");
+        assert_eq!(ui.app.panel, Some(Panel::Planning));
         ui.key(cpui::Key::Escape);
         ui.frame();
         ui.frame();
@@ -950,7 +1110,7 @@ mod ui_tests {
         assert!(!s(&plan["body"]).contains("潮汐表"));
         ui.click(Role::Button, "新建调研");
         ui.frame();
-        assert_eq!(ui.app.panel, RESEARCH);
+        assert_eq!(ui.app.panel, Some(Panel::Research));
         ui.click(Role::Button, "查看来源");
         ui.frame();
         assert!(ui.find(Role::Label, "创作策划 · 开篇悬念").is_some());
@@ -962,7 +1122,7 @@ mod ui_tests {
         ui.resize(1050, 680);
         ui.click(Role::Button, "工作区");
         ui.frame();
-        assert_eq!(ui.app.panel, "工作区");
+        assert_eq!(ui.app.panel, Some(Panel::Workspace));
         assert!(ui.find(Role::Button, "选择其他文件夹").is_some());
         assert!(ui.find(Role::Button, "导出快照到当前工作区").is_some());
         ui.app.form.workspace = Some(dir.path().join("示例"));
@@ -980,13 +1140,19 @@ mod ui_tests {
     #[test]
     fn unavailable_workspace_blocks_both_terminal_logins() -> Result<()> {
         let (_dir, mut ui) = editor()?;
-        ui.click(Role::Button, "本地 Agent");
-        ui.app.form.clients = local::CLIENTS
+        ui.click(Role::Button, "自动创作");
+        #[cfg(unix)]
+        {
+            ui.frame();
+            ui.click(Role::Button, "分步任务");
+            ui.frame();
+        }
+        ui.app.form.agent.clients = local::CLIENTS
             .iter()
             .map(|(id, label)| (id.to_string(), label.to_string()))
             .collect();
-        ui.app.form.reviewer = "codebuddy".into();
-        ui.app.form.writer = "gemini".into();
+        ui.app.form.agent.reviewer = "codebuddy".into();
+        ui.app.form.agent.writer = "gemini".into();
         ui.frame();
         let logins = ["登录 WorkBuddy Code", "登录 Gemini CLI"];
         for name in logins {
@@ -1083,7 +1249,7 @@ mod ui_tests {
         let (_dir, mut ui) = editor()?;
         let (tx, rx) = mpsc::channel();
         ui.app.remote = tx;
-        ui.app.show("云文档")?;
+        ui.app.show(Panel::Cloud)?;
         rx.try_recv()?;
         ui.app.busy = false;
         ui.app
@@ -1171,24 +1337,142 @@ mod ui_tests {
         Ok(())
     }
     #[test]
+    fn library_and_research_share_link_actions() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        ui.app.change(
+            json!({"op":"save_material","title":"潮汐表","kind":RESEARCH,"body":"海港记录"}),
+        )?;
+        ui.app.show(Panel::Materials)?;
+        ui.frame();
+        ui.frame();
+        ui.click(Role::Button, "潮汐表");
+        ui.frame();
+        ui.click(Role::Button, "据此策划");
+        ui.frame();
+        assert_eq!(ui.app.panel, Some(Panel::Planning));
+        assert!(ui.app.unsaved_material());
+        Ok(())
+    }
+    #[test]
+    fn agent_role_edits_require_confirmation() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        ui.app.show(Panel::LocalAgent)?;
+        ui.app.form.agent.writer_model = "临时选择".into();
+        ui.app.close_sheet();
+        assert!(ui.app.form.discard);
+        assert_eq!(ui.app.panel, Some(Panel::LocalAgent));
+        ui.app.form.agent.remember_roles();
+        ui.app.close_sheet();
+        assert!(ui.app.panel.is_none());
+        Ok(())
+    }
+    #[test]
+    fn empty_library_drains_task_completion_after_external_delete() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        let chapter = ui.app.scope()?.chapter;
+        ui.app.worker = Some(RunningTask {
+            book: 1,
+            chapter,
+            kind: "flow".into(),
+            progress: "运行中".into(),
+            cancel: Default::default(),
+        });
+        ui.app
+            .request(json!({"op":"delete_book","serial":ui.app.state["serial"]}))?;
+        ui.app.last_poll = Instant::now() - Duration::from_secs(5);
+        ui.frame();
+        assert!(ui.app.is_empty());
+        ui.app
+            .tx
+            .send(Event::Progress(json!({"done":false,"line":"正在停止"})))
+            .unwrap();
+        ui.app
+            .tx
+            .send(Event::Progress(
+                json!({"done":true,"success":false,"task":"flow","book":1,"line":"已停止"}),
+            ))
+            .unwrap();
+        ui.frame();
+        assert!(ui.app.worker.is_none());
+        assert!(ui.app.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn task_controls_follow_owner_and_settings_guard_escape() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        let chapter = num(&ui.app.state["chapter"]);
+        let cancel = jobs::Cancel::default();
+        ui.app.worker = Some(RunningTask {
+            book: 1,
+            chapter,
+            kind: "flow".into(),
+            progress: "工作中".into(),
+            cancel: cancel.clone(),
+        });
+        ui.frame();
+        assert!(ui.find(Role::Button, "停止任务").is_some());
+        ui.app
+            .change(json!({"op":"create","name":"另一本书","lore":""}))?;
+        ui.frame();
+        assert!(ui.find(Role::Button, "停止任务").is_none());
+        ui.app.show(Panel::Dispatch)?;
+        ui.frame();
+        assert!(ui.find(Role::Button, "停止任务").is_none());
+        ui.app.close_sheet();
+        ui.app
+            .change(json!({"op":"load","book":1,"chapter":chapter}))?;
+        ui.frame();
+        ui.click(Role::Button, "停止任务");
+        assert!(cancel.load(Ordering::Relaxed));
+        ui.app.select_chapter(if chapter == 1 { 2 } else { 1 })?;
+        ui.frame();
+        assert!(ui.find(Role::Button, "停止任务").is_none());
+        ui.app
+            .tx
+            .send(Event::Progress(
+                json!({"task":"flow","book":1,"done":true,"success":true,"line":"完成"}),
+            ))
+            .unwrap();
+        ui.frame();
+        assert!(ui.app.worker.is_none());
+        ui.app.show(Panel::Settings)?;
+        ui.app.form.plan = "未保存的情节".into();
+        ui.frame();
+        ui.key(cpui::Key::Escape);
+        ui.frame();
+        ui.frame();
+        ui.click(Role::Button, "继续编辑");
+        ui.frame();
+        assert_eq!(ui.app.form.plan, "未保存的情节");
+        ui.click(Role::Button, "关闭面板");
+        ui.frame();
+        ui.click(Role::Button, "放弃修改");
+        ui.frame();
+        assert!(ui.app.panel.is_none());
+        Ok(())
+    }
+    #[test]
     fn sheets_can_be_dismissed() -> Result<()> {
         let (_dir, mut ui) = editor()?;
-        for name in [
-            "本地 Agent",
-            PLANNING,
-            RESEARCH,
-            "故事设定",
-            "版本记录",
-            "我的书库",
-            "投稿",
-            "新章",
+        for (panel, name) in [
+            #[cfg(unix)]
+            (Panel::ChapterTask, "自动创作"),
+            #[cfg(not(unix))]
+            (Panel::LocalAgent, "自动创作"),
+            (Panel::Planning, PLANNING),
+            (Panel::Research, RESEARCH),
+            (Panel::Settings, "故事设定"),
+            (Panel::Versions, "版本记录"),
+            (Panel::Library, "我的书库"),
+            (Panel::Publish, "投稿"),
+            (Panel::NewChapter, "新章"),
         ] {
             ui.click(Role::Button, name);
             ui.frame();
-            assert!(!ui.app.panel.is_empty());
+            assert_eq!(ui.app.panel, Some(panel));
             ui.key(cpui::Key::Escape);
             ui.frame();
-            assert_eq!(ui.app.panel, "", "{name}");
+            assert!(ui.app.panel.is_none(), "{name}");
         }
         Ok(())
     }
@@ -1198,26 +1482,26 @@ mod ui_tests {
         if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
             ui.assert_snapshot("workbench");
         }
-        let initial = ui.app.edit.body.clone();
+        let initial = ui.app.session.body.clone();
         ui.click(Role::Button, "定位原文");
         ui.frame();
         ui.compose("san");
-        assert_eq!(ui.app.edit.body, initial);
+        assert_eq!(ui.app.session.body, initial);
         ui.type_text("三点十七分");
         let edited = initial.replace("四点十七分", "三点十七分");
-        assert_eq!(ui.app.edit.body, edited);
+        assert_eq!(ui.app.session.body, edited);
         ui.shortcut(Shortcut::command('s'));
         assert_eq!(ui.app.state["draft"]["body"], edited);
         ui.shortcut(Shortcut::command('z'));
-        assert_eq!(ui.app.edit.body, initial);
+        assert_eq!(ui.app.session.body, initial);
         ui.shortcut(Shortcut::command('z').shift());
-        assert_eq!(ui.app.edit.body, edited);
+        assert_eq!(ui.app.session.body, edited);
         ui.click(Role::Button, "专注写作");
         ui.frame();
-        assert!(ui.app.focus);
+        assert!(ui.app.session.focus);
         ui.click(Role::Button, "退出专注");
         ui.frame();
-        assert!(!ui.app.focus);
+        assert!(!ui.app.session.focus);
         Ok(())
     }
 }

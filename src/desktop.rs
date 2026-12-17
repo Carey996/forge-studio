@@ -86,6 +86,40 @@ pub fn handle(root: &Path, a: &Value) -> Result<Value> {
             .and_then(|t| serde_json::from_str::<(u64, usize)>(&t).ok())
     };
     let mut id = a["book"].as_u64().or(last.map(|v| v.0)).unwrap_or(1);
+    if op == "trash_list" {
+        return s.trash_list(a["book"].as_u64());
+    }
+    if op == "book_info" {
+        let b = s.read(a["book"].as_u64().context("请选择作品")?)?;
+        return Ok(
+            json!({"book":id,"name":b.name,"chapters":b.chapters.len(),"serial":b.serial,"epoch":b.epoch}),
+        );
+    }
+    if matches!(
+        op,
+        "delete_book" | "restore_book" | "delete_chapter" | "restore_chapter"
+    ) {
+        let id = a["book"].as_u64().context("请选择作品")?;
+        let (book, chapter) = match op {
+            "delete_book" => {
+                s.recycle_book(id, a, false)?;
+                (None, None)
+            }
+            "restore_book" => {
+                s.recycle_book(id, a, true)?;
+                (Some(id), Some(1))
+            }
+            _ => (
+                Some(id),
+                Some(s.recycle_chapter(id, a, op == "restore_chapter")?),
+            ),
+        };
+        drop(s);
+        return handle(root, &json!({"op":"load","book":book,"chapter":chapter}));
+    }
+    if op == "poll" && !s.dir(id)?.join("book.json").is_file() {
+        return Ok(json!({"deleted":true}));
+    }
     if op == "create" {
         id = s.create(
             field(a, "name")?,
@@ -216,6 +250,9 @@ pub fn handle(root: &Path, a: &Value) -> Result<Value> {
         "cloudFolder":b.documents.folder,
         "referenceDates":b.documents.history.iter().map(|h|h.at).collect::<Vec<_>>(),
         "chapter":n,"epoch":b.epoch,"serial":b.serial,"toc":engine::toc(&b),
+        "canApprove":!c.signed && c.check().is_ok(),
+        "acceptable":c.candidates.iter().filter(|p|c.can_accept(p,b.epoch)).map(|p|p.id).collect::<Vec<_>>(),
+        "expiredPre":c.expired_pre,"expiredPost":c.expired_post,
         "versions":c.versions,"signed":c.signed,"pre":c.pre,"post":c.post,
         "candidates":c.candidates,"draft":engine::draft(&s,id,c.head())?
     }))

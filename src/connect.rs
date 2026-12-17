@@ -14,20 +14,29 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ROLES: [&str; 4] = ["reader", "writer", "reviewer", "publisher"];
+mod buddy;
+
+enum Target {
+    Cli(PathBuf),
+    Desktop(PathBuf),
+}
+const ROLES: [&str; 5] = ["planner", "reader", "writer", "reviewer", "publisher"];
 pub struct Registry {
     root: PathBuf,
     binary: PathBuf,
     client: String,
-    cli: PathBuf,
+    target: Target,
     temp: tempfile::TempDir,
     book: u64,
 }
 impl Registry {
     pub fn new(root: &Path, book: u64, client: &str, binary: PathBuf) -> Result<Self> {
         ensure!(
-            matches!(client, "codex" | "claude" | "codebuddy" | "gemini"),
-            "请选择 Codex、Claude Code、Gemini CLI 或 WorkBuddy Code"
+            matches!(
+                client,
+                "codex" | "claude" | "codebuddy" | "gemini" | "workbuddy" | "codebuddy-ide"
+            ),
+            "不支持该 MCP 客户端"
         );
         let store = Store::open(root)?;
         store.read(book)?;
@@ -36,7 +45,10 @@ impl Registry {
             root: store.root,
             binary,
             client: client.into(),
-            cli: executable(client).context("未检测到该客户端")?,
+            target: match client {
+                "workbuddy" | "codebuddy-ide" => Target::Desktop(buddy::path(client)?),
+                _ => Target::Cli(executable(client).context("未检测到该客户端")?),
+            },
             temp: tempfile::tempdir()?,
             book,
         })
@@ -46,7 +58,10 @@ impl Registry {
         // Keep client configuration commands away from any per-project hooks or configuration.
         let out = tempfile::tempfile()?;
         let err = tempfile::tempfile()?;
-        let mut child = client_command(&self.cli)
+        let Target::Cli(cli) = &self.target else {
+            bail!("桌面配置不执行 CLI")
+        };
+        let mut child = client_command(cli)
             .current_dir(self.temp.path())
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             .arg("mcp")
@@ -81,6 +96,9 @@ impl Registry {
         })
     }
     fn name(&self, role: &str) -> String {
+        if matches!(role, "task-writer" | "task-reviewer") {
+            return format!("xulu-{role}");
+        }
         let key = format!(
             "{:x}",
             Sha256::digest(self.root.as_os_str().as_encoded_bytes())
@@ -88,6 +106,9 @@ impl Registry {
         format!("xulu-{}-{}-{role}", &key[..10], self.book)
     }
     fn args(&self, role: &str) -> Result<Vec<String>> {
+        if let Some(task_role) = role.strip_prefix("task-") {
+            return Ok(vec!["--ide-task".into(), task_role.into()]);
+        }
         Ok(vec![
             "--home".into(),
             self.root.to_str().context("书库路径编码异常")?.into(),
@@ -205,6 +226,9 @@ impl Registry {
     }
     pub fn change(&self, op: &str, role: &str) -> Result<Value> {
         ensure!(ROLES.contains(&role), "角色无效");
+        if let Target::Desktop(path) = &self.target {
+            return self.desktop_change(path, op, role);
+        }
         let name = self.name(role);
         let status = self.state(role)?;
         let add = match op {
@@ -268,8 +292,185 @@ pub fn request(root: &Path, a: &Value) -> Result<Value> {
     let client = a["client"].as_str().context("缺少客户端")?;
     let book = a["book"].as_u64().context("缺少作品")?;
     let manager = Registry::new(root, book, client, crate::system::sibling("forge-mcp")?)?;
+    #[cfg(unix)]
+    if let Some(op) = a["bridge"].as_str() {
+        return manager.ide_bridge(op);
+    }
+    if let Some(op) = a["pair"].as_str() {
+        return manager.ide_pair(op);
+    }
     manager.change(
         a["action"].as_str().context("缺少操作")?,
         a["role"].as_str().context("缺少角色")?,
     )
+}
+
+fn batch_with<F>(
+    book: u64,
+    client: &str,
+    op: &str,
+    roles: &[String],
+    mut run: F,
+) -> Value
+where
+    F: FnMut(&Value) -> Result<Value>,
+{
+    let mut unique = Vec::new();
+    for role in roles {
+        if !unique.contains(&role) {
+            unique.push(role);
+        }
+    }
+    if !matches!(op, "status" | "connect" | "disconnect") {
+        let results: Vec<_> = unique
+            .iter()
+            .map(|role| json!({"role":role,"ok":false,"error":"未知的接入操作"}))
+            .collect();
+        return json!({"results":results});
+    }
+    let mut results = Vec::with_capacity(unique.len());
+    for role in unique {
+        if !ROLES.contains(&role.as_str()) {
+            results.push(json!({"role":role,"ok":false,"error":"角色无效"}));
+            continue;
+        }
+        let req = json!({"client":client,"book":book,"role":role,"action":op});
+        let item = match run(&req) {
+            Ok(reply) => {
+                let valid = match op {
+                    "connect" => reply["status"] == "on",
+                    "disconnect" => reply["status"] == "off",
+                    _ => matches!(reply["status"].as_str(), Some("on" | "off" | "conflict")),
+                };
+                if valid {
+                    json!({"role":role,"ok":true,"reply":reply})
+                } else {
+                    json!({"role":role,"ok":false,"error":"客户端返回的状态与操作不符"})
+                }
+            }
+            Err(error) => json!({"role":role,"ok":false,"error":format!("{error:#}")}),
+        };
+        results.push(item);
+    }
+    json!({"results":results})
+}
+
+pub fn batch(root: &Path, book: u64, client: &str, op: &str, roles: &[String]) -> Value {
+    batch_with(book, client, op, roles, |req| request(root, req))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn batch_dedupes_validates_and_isolates_failures() -> Result<()> {
+        let roles = vec![
+            "writer".to_string(),
+            "reviewer".to_string(),
+            "writer".to_string(),
+            "admin".to_string(),
+            "reader".to_string(),
+            "reviewer".to_string(),
+        ];
+        let calls = RefCell::new(Vec::new());
+        let reply = batch_with(
+            7,
+            "codex",
+            "connect",
+            &roles,
+            |req| {
+                let role = req["role"].as_str().unwrap().to_string();
+                calls.borrow_mut().push(role.clone());
+                if role == "reviewer" {
+                    anyhow::bail!("模拟部分失败");
+                }
+                Ok(json!({"status":"on","name":format!("xulu-7-{role}")}))
+            },
+        );
+        assert_eq!(
+            calls.borrow().iter().map(String::as_str).collect::<Vec<_>>(),
+            ["writer", "reviewer", "reader"]
+        );
+        let results = reply["results"].as_array().context("缺少 results")?;
+        assert_eq!(results.len(), 4);
+        assert_eq!(results[0]["role"], "writer");
+        assert_eq!(results[0]["ok"], true);
+        assert_eq!(results[0]["reply"]["status"], "on");
+        assert_eq!(results[1]["role"], "reviewer");
+        assert_eq!(results[1]["ok"], false);
+        assert!(
+            results[1]["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("模拟部分失败"))
+        );
+        assert_eq!(results[2]["role"], "admin");
+        assert_eq!(results[2]["ok"], false);
+        assert_eq!(results[2]["error"], "角色无效");
+        assert_eq!(results[3]["role"], "reader");
+        assert_eq!(results[3]["ok"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn batch_rejects_unknown_action_without_executing() -> Result<()> {
+        let roles = vec![
+            "writer".to_string(),
+            "writer".to_string(),
+            "admin".to_string(),
+        ];
+        let calls = RefCell::new(0usize);
+        let reply = batch_with(
+            1,
+            "codex",
+            "write",
+            &roles,
+            |_| {
+                *calls.borrow_mut() += 1;
+                Ok(json!({"status":"on"}))
+            },
+        );
+        assert_eq!(*calls.borrow(), 0);
+        let results = reply["results"].as_array().context("缺少 results")?;
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["role"], "writer");
+        assert_eq!(results[0]["ok"], false);
+        assert_eq!(results[0]["error"], "未知的接入操作");
+        assert_eq!(results[1]["role"], "admin");
+        let empty = batch(Path::new("/unused"), 1, "codex", "status", &[]);
+        assert_eq!(empty, json!({"results":[]}));
+        let invalid = batch(Path::new("/unused"),
+            1,
+            "codex",
+            "connect",
+            &["admin".to_string()],
+        );
+        assert_eq!(invalid["results"][0]["error"], "角色无效");
+        Ok(())
+    }
+
+    #[test]
+    fn batch_does_not_report_unexpected_status_as_success() -> Result<()> {
+        let roles = vec!["writer".to_string(), "reviewer".to_string()];
+        let reply = batch_with(
+            1,
+            "codex",
+            "connect",
+            &roles,
+            |req| match req["role"].as_str() {
+                Some("writer") => Ok(json!({"status":"off"})),
+                _ => Ok(json!({"status":"on"})),
+            },
+        );
+        let results = reply["results"].as_array().context("缺少 results")?;
+        assert_eq!(results[0]["role"], "writer");
+        assert_eq!(results[0]["ok"], false);
+        assert_eq!(results[0]["error"], "客户端返回的状态与操作不符");
+        assert!(results[0].get("reply").is_none());
+        assert_eq!(results[1]["role"], "reviewer");
+        assert_eq!(results[1]["ok"], true);
+        assert_eq!(results[1]["reply"]["status"], "on");
+        Ok(())
+    }
 }

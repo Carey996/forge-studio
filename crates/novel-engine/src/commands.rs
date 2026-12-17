@@ -261,3 +261,91 @@ pub fn stage_document(
     }
     Ok(id)
 }
+
+/// Planning writes have their own narrow authorization. They never accept a manuscript
+/// body, sharing flags or a book name from the caller.
+pub enum OutlineTarget {
+    Plan,
+    Lore,
+    Chapter(usize),
+}
+impl NovelEngine<'_> {
+    fn planning_book(&self, id: u64, epoch: u64) -> Result<Book> {
+        ensure!(
+            self.actor
+                == Actor::Agent {
+                    role: Role::Planner,
+                    scope: Some(id)
+                },
+            "策划写入需要绑定本书"
+        );
+        let b = self.readable(id)?;
+        b.expect(epoch)?;
+        Ok(b)
+    }
+    pub fn save_outline(
+        &self,
+        id: u64,
+        epoch: u64,
+        target: OutlineTarget,
+        text: &str,
+    ) -> Result<u64> {
+        let mut b = self.planning_book(id, epoch)?;
+        ensure!(!text.trim().is_empty(), "内容不能为空");
+        let at = self.repo.now();
+        match target {
+            OutlineTarget::Chapter(n) => {
+                let mut v = b.chapter(n)?.head().clone();
+                v.outline = self.repo.put(id, text)?;
+                v.date = at;
+                v.reason = "MCP 策划 · 修改细纲".into();
+                b.revise(n, v)?;
+            }
+            OutlineTarget::Plan => {
+                b.save_references(b.lore.clone(), Some(self.repo.put(id, text)?), at)
+            }
+            OutlineTarget::Lore => {
+                b.save_references(self.repo.put(id, text)?, b.documents.plan.clone(), at)
+            }
+        }
+        if b.epoch != epoch {
+            self.repo.commit(id, &mut b)?;
+        }
+        Ok(b.epoch)
+    }
+    pub fn save_material(
+        &self,
+        id: u64,
+        epoch: u64,
+        existing: Option<(usize, usize)>,
+        kind: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(u64, usize, usize)> {
+        let mut b = self.planning_book(id, epoch)?;
+        ensure!(!body.trim().is_empty(), "内容不能为空");
+        if let Some((doc, _)) = existing {
+            ensure!(
+                b.material(doc).is_ok_and(|m| m.head().visible()),
+                "资料不可用"
+            );
+        }
+        let doc = stage_document(
+            self.repo,
+            id,
+            &mut b,
+            DocumentEdit {
+                existing,
+                kind,
+                title,
+                body,
+                shared: true,
+                archived: false,
+            },
+        )?;
+        if b.epoch != epoch {
+            self.repo.commit(id, &mut b)?;
+        }
+        Ok((b.epoch, doc, b.material(doc)?.revision()))
+    }
+}

@@ -28,6 +28,10 @@ pub struct Chapter {
     pub pre: Vec<Record>,
     pub post: Vec<Record>,
     pub candidates: Vec<Proposal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expired_pre: Vec<Record>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expired_post: Vec<Record>,
 }
 
 impl Chapter {
@@ -41,10 +45,30 @@ impl Chapter {
         );
         Ok(())
     }
+    pub fn can_accept(&self, proposal: &Proposal, epoch: u64) -> bool {
+        proposal.epoch == epoch
+            && self.check_preflight().is_ok()
+            && !proposal.reviews.is_empty()
+            && !blocked(&proposal.reviews)
+    }
+    fn clear_expired(&mut self) {
+        self.expired_pre.clear();
+        self.expired_post.clear();
+    }
+    pub fn has_conflict(&self) -> bool {
+        blocked(&self.pre)
+            || blocked(&self.post)
+            || blocked(&self.expired_pre)
+            || blocked(&self.expired_post)
+    }
     pub fn check(&self) -> Result<()> {
         ensure!(
             !blocked(&self.pre) && !blocked(&self.post),
             "请先修改稿件，解决校验冲突"
+        );
+        ensure!(
+            !blocked(&self.expired_pre) && !blocked(&self.expired_post),
+            "过期报告仍有硬冲突，请修订本章或重新校验"
         );
         ensure!(self.head().count > 0, "正文不能为空");
         Ok(())
@@ -59,6 +83,17 @@ pub struct Book {
     pub epoch: u64,
     pub serial: u64,
     pub chapters: Vec<Chapter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recycled: Vec<RecycledChapter>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct RecycledChapter {
+    pub token: u64,
+    pub position: usize,
+    pub chapter: Chapter,
+    pub body_link: Option<crate::Link>,
+    pub outline_link: Option<crate::Link>,
 }
 
 impl Book {
@@ -77,8 +112,13 @@ impl Book {
             if i + 1 >= n {
                 c.signed = false;
             }
-            c.pre.clear();
-            c.post.clear();
+            // Keep only the last round per phase until this chapter changes or is reviewed again.
+            if !c.pre.is_empty() {
+                c.expired_pre = std::mem::take(&mut c.pre);
+            }
+            if !c.post.is_empty() {
+                c.expired_post = std::mem::take(&mut c.post);
+            }
         }
     }
     pub fn review(&mut self, n: usize, target: ReviewTarget, record: Record) -> Result<()> {
@@ -86,9 +126,13 @@ impl Book {
         self.chapter(n)?;
         let c = &mut self.chapters[n - 1];
         let reports = match target {
-            ReviewTarget::Outline => &mut c.pre,
+            ReviewTarget::Outline => {
+                c.expired_pre.clear();
+                &mut c.pre
+            }
             ReviewTarget::Manuscript => {
                 ensure!(c.head().count > 0, "请先写正文");
+                c.expired_post.clear();
                 &mut c.post
             }
             ReviewTarget::Proposal(id) => {
@@ -156,10 +200,7 @@ impl Book {
             .context("提案已不存在")?;
         let p = &c.candidates[pos];
         self.expect(p.epoch)?;
-        ensure!(
-            !c.pre.is_empty() && !blocked(&c.pre) && !p.reviews.is_empty() && !blocked(&p.reviews),
-            "提案必须通过写前、写后校验"
-        );
+        ensure!(c.can_accept(p, self.epoch), "提案必须通过写前、写后校验");
         let mut v = c.head().clone();
         v.body = p.body.clone();
         v.count = load_text(&p.body)?
@@ -173,6 +214,7 @@ impl Book {
         self.changed(n);
         let c = &mut self.chapters[n - 1];
         c.versions.push(v);
+        c.clear_expired();
         c.pre = pre;
         c.post = reports;
         Ok(())
@@ -211,6 +253,7 @@ impl Book {
     pub fn push_version(&mut self, n: usize, v: Version) -> Result<()> {
         self.chapter(n)?;
         self.changed(n);
+        self.chapters[n - 1].clear_expired();
         self.chapters[n - 1].versions.push(v);
         Ok(())
     }

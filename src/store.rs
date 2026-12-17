@@ -57,12 +57,19 @@ pub struct Store {
 impl Store {
     pub fn open(root: &Path) -> Result<Self> {
         directory(root)?;
+        Self::lock(root, true)
+    }
+    pub(crate) fn open_existing(root: &Path) -> Result<Self> {
+        secure(root)?;
+        Self::lock(root, false)
+    }
+    fn lock(root: &Path, create: bool) -> Result<Self> {
         let path = root.join(".lock");
         secure(&path)?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
+            .create(create)
             .truncate(false)
             .open(path)?;
         lock.lock_exclusive()?;
@@ -96,8 +103,10 @@ impl Store {
         Ok(path)
     }
     pub fn read(&self, id: u64) -> Result<Book> {
-        let path = self.dir(id)?.join("book.json");
-        secure(&path)?;
+        Self::read_manifest(&self.dir(id)?.join("book.json"))
+    }
+    pub(crate) fn read_manifest(path: &Path) -> Result<Book> {
+        secure(path)?;
         let book: Book = serde_json::from_slice(&fs::read(path).context("无法读取作品")?)?;
         ensure!(
             !book.chapters.is_empty() && book.chapters.iter().all(|c| !c.versions.is_empty()),
@@ -152,13 +161,7 @@ impl Store {
         workspace: Option<&Path>,
     ) -> Result<u64> {
         let name = label(name)?;
-        let id = self
-            .ids()?
-            .last()
-            .copied()
-            .unwrap_or_default()
-            .checked_add(1)
-            .context("编号已满")?;
+        let id = self.next_book_id()?;
         let mut chapters = vec![];
         if let Some(parts) = files {
             ensure!(
@@ -198,6 +201,7 @@ impl Store {
                 epoch: 1,
                 serial: 0,
                 chapters,
+                recycled: Vec::new(),
             },
         )?;
         Ok(id)

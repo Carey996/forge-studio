@@ -26,6 +26,7 @@ pub fn seed(root: &Path) -> Result<()> {
         epoch: 1,
         serial: 0,
         chapters,
+        recycled: Vec::new(),
     };
     b.review(
         5,

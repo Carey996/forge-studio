@@ -165,7 +165,7 @@ pub fn validate(cli: &str, model: &str) -> Result<()> {
 }
 
 // Overlay this one invocation only. Never rewrite profiles or copy desktop credentials.
-fn dsh_patch(model: &str) -> String {
+pub(crate) fn dsh_patch(model: &str) -> String {
     let mut yaml = String::new();
     for id in [
         "tool-goal",
@@ -198,7 +198,7 @@ fn dsh_patch(model: &str) -> String {
     yaml
 }
 
-fn answer(cli: &str, ok: bool, stdout: &[u8], stderr: &[u8]) -> Result<String> {
+pub(crate) fn answer(cli: &str, ok: bool, stdout: &[u8], stderr: &[u8]) -> Result<String> {
     // Only surface known error categories. Client diagnostics can contain private prompts or tokens.
     let text = std::str::from_utf8(stdout).context("客户端输出编码异常")?;
     // CodeBuddy's JSON format may include user messages and memory. Only accept the final result.
@@ -348,12 +348,12 @@ fn answer(cli: &str, ok: bool, stdout: &[u8], stderr: &[u8]) -> Result<String> {
         ]) {
             if cli == "gemini" {
                 bail!(
-                    "请在「本地 Agent」点击「登录 Gemini CLI」完成授权，或在「管理 API」添加 Gemini 接口。"
+                    "请在「自动创作 → 分步任务」点击「登录 Gemini CLI」完成授权，或在「Agent 管理」添加 Gemini 接口。"
                 );
             }
             if cli == "codebuddy" {
                 bail!(
-                    "请在「本地 Agent」点击「登录 WorkBuddy Code」，用同一账号完成 /login 后重试。"
+                    "请在「自动创作 → 分步任务」点击「登录 WorkBuddy Code」，用同一账号完成 /login 后重试。"
                 );
             }
             bail!("{} 未完成授权，请检查客户端登录和模型凭据", label(cli));

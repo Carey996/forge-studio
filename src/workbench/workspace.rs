@@ -34,14 +34,20 @@ pub(super) fn create(ui: &mut Ui<'_>, selected: &mut Option<PathBuf>) {
 }
 impl Studio {
     pub(super) fn workspace_panel(&mut self, ui: &mut Ui<'_>) -> Result<()> {
-        let current = &self.state["workspace"];
-        let path = s(&current["path"]);
-        let unavailable = !current["error"].is_null();
-        let custom = current["custom"] == true;
-        ui.text(s(&self.state["name"]))
-            .font_semibold()
-            .text_size(19)
-            .w_fill();
+        let (name, path, error, custom, folder) = {
+            let snapshot = Snapshot::with_lists(&self.state, Some(&self.lists))?;
+            let book = snapshot.require_book()?;
+            let workspace = book.workspace;
+            (
+                book.name.to_owned(),
+                workspace.path.unwrap_or_default().to_owned(),
+                workspace.error.map(str::to_owned),
+                workspace.custom,
+                (*book.cloud_folder).clone(),
+            )
+        };
+        let unavailable = error.is_some();
+        ui.text(&name).font_semibold().text_size(19).w_fill();
         ui.column()
             .w_fill()
             .gap(8)
@@ -55,11 +61,9 @@ impl Studio {
                     "默认工作区"
                 })
                 .font_semibold();
-                ui.text(path).w_fill();
-                if unavailable {
-                    ui.text(s(&current["error"]))
-                        .text_color(Color::hex(0xb34426))
-                        .w_fill();
+                ui.text(&path).w_fill();
+                if let Some(error) = error.as_deref() {
+                    ui.text(error).text_color(Color::hex(0xb34426)).w_fill();
                 }
             });
         let mut open_dir = false;
@@ -114,8 +118,8 @@ impl Studio {
             info(ui, "请等当前 Agent 任务结束后再切换工作区。");
         }
         if reset || bind {
-            let v=self.request(json!({"op":"bind_workspace","previous":path,"reset":reset,"workspacePath":self.form.workspace}))?;
-            self.receive(v);
+            let v=self.request(json!({"op":"bind_workspace","previous":path.as_str(),"reset":reset,"workspacePath":self.form.workspace}))?;
+            self.receive(v)?;
             self.form.workspace = None;
             self.notice = if reset {
                 "已恢复默认工作区"
@@ -127,7 +131,6 @@ impl Studio {
             return Ok(());
         }
         ui.separator();
-        let folder = &self.state["cloudFolder"];
         ui.text("云端文件夹").font_semibold();
         if folder.is_null() {
             info(
@@ -141,7 +144,7 @@ impl Studio {
             );
         }
         if ui.button("设置云端文件夹").outline().clicked() {
-            self.show("云文档")?;
+            self.show(Panel::Cloud)?;
             return Ok(());
         }
         ui.separator();
@@ -158,7 +161,7 @@ impl Studio {
             .clicked();
         if export || open_dir {
             let result = self.request(
-                json!({"op":if export{"workspace_export"}else{"workspace_open"},"previous":path}),
+                json!({"op":if export{"workspace_export"}else{"workspace_open"},"previous":path.as_str()}),
             )?;
             open(s(&result["exported"]))?;
         }

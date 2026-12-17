@@ -1,8 +1,24 @@
 use crate::{Actor, NovelEngine, Repository, Role};
 use anyhow::{Context, Result, ensure};
-use novel_domain::{Book, Proposal, Record, Version, blocked};
+use novel_domain::{Book, Proposal, Record, Version};
 use serde::Serialize;
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Outline {
+    Book {
+        epoch: u64,
+        plan: String,
+        lore: String,
+        toc: Vec<ChapterSummary>,
+    },
+    Chapter {
+        epoch: u64,
+        chapter: usize,
+        title: String,
+        outline: String,
+    },
+}
 #[derive(Serialize)]
 pub struct BookSummary {
     pub book: u64,
@@ -82,6 +98,7 @@ pub enum Materials {
     },
     Document {
         epoch: u64,
+        revision: usize,
         id: usize,
         kind: String,
         title: String,
@@ -155,7 +172,7 @@ pub fn toc(b: &Book) -> Vec<ChapterSummary> {
             count: c.head().count,
             signed: c.signed,
             pending: c.candidates.len(),
-            issues: blocked(&c.pre) || blocked(&c.post),
+            issues: c.has_conflict(),
         })
         .collect()
 }
@@ -195,6 +212,25 @@ impl NovelEngine<'_> {
             .collect()
     }
 
+    pub fn outline(&self, id: u64, chapter: Option<usize>) -> Result<Outline> {
+        let b = self.readable(id)?;
+        if let Some(n) = chapter {
+            let v = b.chapter(n)?.head();
+            return Ok(Outline::Chapter {
+                epoch: b.epoch,
+                chapter: n,
+                title: v.title.clone(),
+                outline: self.repo.text(id, &v.outline)?,
+            });
+        }
+        Ok(Outline::Book {
+            epoch: b.epoch,
+            plan: plan(self.repo, id, &b)?,
+            lore: self.repo.text(id, &b.lore)?,
+            toc: toc(&b),
+        })
+    }
+
     pub fn materials(&self, id: u64, doc: Option<usize>) -> Result<Materials> {
         let b = self.readable(id)?;
         let epoch = b.epoch;
@@ -208,6 +244,7 @@ impl NovelEngine<'_> {
             let r = m.head();
             Ok(Materials::Document {
                 epoch,
+                revision: m.revision(),
                 id: i,
                 kind: r.kind.clone(),
                 title: r.title.clone(),

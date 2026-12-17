@@ -1,3 +1,4 @@
+use super::agents::AgentForm;
 use super::*;
 use forge_studio::{
     flow::{Plan, ROLES, Run, Slot, Stage, Suggestion, Team},
@@ -12,6 +13,7 @@ enum Page {
     History,
 }
 pub(super) struct Desk {
+    saved: (Plan, Team),
     plan: Plan,
     pub(super) team: Team,
     page: Page,
@@ -21,7 +23,7 @@ pub(super) struct Desk {
     resume: Option<String>,
 }
 impl Desk {
-    pub fn load(root: &Path, book: u64, f: &Form) -> Result<Self> {
+    pub fn load(root: &Path, book: u64, f: &AgentForm) -> Result<Self> {
         let store = Store::open(root)?;
         let (plan, team) = store.workflow(book)?.unwrap_or_else(|| {
             let mut team = Team::new();
@@ -52,6 +54,7 @@ impl Desk {
             )
         });
         Ok(Self {
+            saved: (plan.clone(), team.clone()),
             plan,
             team,
             page: Page::Flow,
@@ -60,6 +63,34 @@ impl Desk {
             output: None,
             resume: None,
         })
+    }
+    pub(super) fn dirty(&self) -> bool {
+        self.saved.0 != self.plan || self.saved.1 != self.team
+    }
+    fn remember(&mut self) {
+        self.saved = (self.plan.clone(), self.team.clone());
+    }
+    fn request(
+        &self,
+        plan: &Plan,
+        completed: usize,
+        clients: &[(String, String)],
+    ) -> Result<Value> {
+        let mut req = json!({"task":"flow","flow":plan,"resume":self.resume});
+        for (key, label) in ROLES {
+            if plan.roles(completed).contains(&key) {
+                ensure!(
+                    self.team
+                        .get(key)
+                        .is_some_and(|slot| clients.iter().any(|(id, _)| *id == slot.cli)),
+                    "请在角色分工中选择{label}"
+                );
+            }
+            if let Some(slot) = self.team.get(key) {
+                req[key] = json!(slot);
+            }
+        }
+        Ok(req)
     }
     pub fn refresh(&mut self, root: &Path, book: u64) -> Result<()> {
         self.history = Store::open(root)?.tasks(book)?;
@@ -183,19 +214,22 @@ impl Desk {
 
 impl Studio {
     pub(super) fn dispatch(&mut self, ui: &mut Ui<'_>) -> Result<()> {
-        let book = num(&self.state["book"]);
-        let chapter = num(&self.state["chapter"]);
-        let f = &mut self.form;
-        let d = f.desk.as_mut().context("请重新打开调度台")?;
-        if let Some(cancel) = &self.worker {
-            ui.text("任务执行中").font_semibold();
-            info(ui, &self.progress);
-            if ui.button("停止任务").danger().clicked() {
-                cancel.store(true, Ordering::Relaxed);
-            }
-            info(ui, "关闭面板可继续写作。修改书稿将使本次任务过期。");
+        let (book, chapter, name, has_outline) = {
+            let snapshot = Snapshot::with_lists(&self.state, Some(&self.lists))?;
+            let current = snapshot.require_book()?;
+            (
+                current.scope.book,
+                current.scope.chapter,
+                current.name.to_owned(),
+                !current.draft.outline.trim().is_empty(),
+            )
+        };
+        if self.worker.is_some() {
+            self.task_controls(ui);
             return Ok(());
         }
+        let f = &mut self.form;
+        let d = f.desk.as_mut().context("请重新打开调度台")?;
         let mut manage = false;
         ui.row().w_fill().gap(6).items_center().children(|ui| {
             for (page, label) in [
@@ -216,19 +250,20 @@ impl Studio {
             }
             ui.spacer();
             manage = ui
-                .button("Agent 管理")
+                .button("打开 Agent 管理")
                 .outline()
                 .icon(I::Settings)
                 .clicked();
         });
         if manage {
-            self.panel = "Agent 管理 · API 与 A2A";
+            self.form.return_panel = Some(Panel::Dispatch);
+            self.panel = Some(Panel::ApiManager);
             return Ok(());
         }
         if d.page == Page::History {
             return self.history_ui(ui);
         }
-        ui.text(format!("《{}》 · 第 {chapter} 章", s(&self.state["name"])))
+        ui.text(format!("《{name}》 · 第 {chapter} 章"))
             .font_semibold()
             .text_size(17)
             .truncate()
@@ -241,13 +276,13 @@ impl Studio {
         let mut launch = false;
         let mut advise = false;
         if d.page == Page::Team {
-            if let Some(role) = d.assignment(ui, &f.clients, &f.profiles) {
+            if let Some(role) = d.assignment(ui, &f.agent.clients, &f.agent.profiles) {
                 let slot = &d.team[role];
-                f.picker = Some(models::Picker::start(
+                f.agent.picker = Some(models::Picker::start(
                     role,
                     &slot.cli,
                     &slot.model,
-                    &f.profiles,
+                    &f.agent.profiles,
                 )?);
                 self.error.clear();
             }
@@ -263,7 +298,7 @@ impl Studio {
                 let name = d
                     .team
                     .get(key)
-                    .and_then(|slot| f.clients.iter().find(|(v, _)| v == &slot.cli))
+                    .and_then(|slot| f.agent.clients.iter().find(|(v, _)| v == &slot.cli))
                     .map(|(_, s)| s.as_str())
                     .unwrap_or("未分配");
                 let label = ROLES.iter().find(|(k, _)| *k == key).unwrap().1;
@@ -285,6 +320,7 @@ impl Studio {
                     let mut saved = d.plan.clone();
                     saved.advise = false;
                     Store::open(&self.root)?.save_workflow(book, &saved, &d.team)?;
+                    d.remember();
                     self.notice = "已保存本书的工作流与分工".into();
                 }
                 ui.spacer();
@@ -307,30 +343,23 @@ impl Studio {
             let mut plan = d.plan.clone();
             plan.advise = advise || (d.resume.is_some() && plan.advise);
             if plan.write && !plan.advise {
-                ensure!(
-                    !s(&self.state["draft"]["outline"]).trim().is_empty(),
-                    "请先填写本章细纲，或只运行调研与策划"
-                );
+                ensure!(has_outline, "请先填写本章细纲，或只运行调研与策划");
             }
-            let mut req = json!({"task":"flow","flow":plan,"resume":d.resume});
-            for (key, label) in ROLES {
-                if plan.roles(completed).contains(&key) {
-                    ensure!(
-                        d.team
-                            .get(key)
-                            .is_some_and(|slot| f.clients.iter().any(|(id, _)| *id == slot.cli)),
-                        "请在角色分工中选择{label}"
-                    );
-                }
-                if let Some(slot) = d.team.get(key) {
-                    req[key] = json!(slot);
-                }
-            }
+            let req = d.request(&plan, completed, &f.agent.clients)?;
+            let saved = !plan.advise && d.resume.is_none();
             self.run_agent(req)?;
+            if saved && let Some(d) = &mut self.form.desk {
+                d.remember();
+            }
         }
         Ok(())
     }
     fn history_ui(&mut self, ui: &mut Ui<'_>) -> Result<()> {
+        let (current_chapter, current_epoch) = {
+            let snapshot = Snapshot::with_lists(&self.state, Some(&self.lists))?;
+            let book = snapshot.require_book()?;
+            (book.scope.chapter, book.scope.epoch)
+        };
         let d = self.form.desk.as_mut().unwrap();
         if d.history.is_empty() {
             info(ui, "本书还没有调度记录。从工作流选择调研、策划或写作开始。");
@@ -377,8 +406,7 @@ impl Studio {
                 ),
             );
         }
-        let current =
-            r.chapter as u64 == num(&self.state["chapter"]) && r.epoch == num(&self.state["epoch"]);
+        let current = r.chapter as u64 == current_chapter && r.epoch == current_epoch;
         if !current {
             info(ui, "其他章节或旧版本的记录，只供查阅。");
         }
@@ -474,15 +502,19 @@ impl Studio {
                     .h(270);
             });
             if adopt {
-                let kind = if o.stage == Stage::Research {
-                    RESEARCH
+                let (kind, panel) = if o.stage == Stage::Research {
+                    (RESEARCH, Panel::Research)
                 } else {
-                    PLANNING
+                    (PLANNING, Panel::Planning)
                 };
                 let title = format!("第 {} 章 · {kind}", r.chapter);
                 let text = o.text.clone();
-                self.show(kind)?;
+                // The draft is a child of history. Keep unsaved assignments and the selected output.
+                self.materials = materials::Library::for_panel(panel);
                 self.materials.generated(title, text);
+                self.form.return_panel = Some(Panel::Dispatch);
+                self.panel = Some(panel);
+                self.error.clear();
             }
         }
         Ok(())

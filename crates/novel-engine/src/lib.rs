@@ -35,6 +35,7 @@ pub enum Role {
     Writer,
     Reviewer,
     Publisher,
+    Planner,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

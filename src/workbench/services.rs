@@ -49,15 +49,15 @@ impl Documents {
             ..Default::default()
         }
     }
-    fn link<'a>(&self, state: &'a Value) -> &'a Value {
+    fn link(&self, book: &Manuscript<'_>) -> Value {
         let k = match self.target.as_str() {
-            "body" | "outline" => format!("{}:{}", self.target, state["chapter"]),
+            "body" | "outline" => format!("{}:{}", self.target, book.scope.chapter),
             _ => self.target.clone(),
         };
-        &state["links"][k]
+        book.links.get(k.as_str()).cloned().unwrap_or(Value::Null)
     }
-    fn choose(&mut self, state: &Value, prefer: Option<&str>) {
-        let link = self.link(state);
+    fn choose(&mut self, book: &Manuscript<'_>, prefer: Option<&str>) {
+        let link = self.link(book);
         let name = prefer.unwrap_or_else(|| s(&link["name"]));
         let servers = list(&self.services);
         self.server = servers
@@ -66,7 +66,7 @@ impl Documents {
             .or(servers.first())
             .map(|v| s(&v["name"]).into())
             .unwrap_or_default();
-        if let Some(server) = state["cloudFolder"]["server"].as_str() {
+        if let Some(server) = book.cloud_folder["server"].as_str() {
             self.server = server.to_owned();
         }
         self.folders = Value::Null;
@@ -443,12 +443,12 @@ impl Documents {
         }
         req
     }
-    fn select_document(&mut self, ui: &mut Ui<'_>, state: &Value) -> Option<Value> {
+    fn select_document(&mut self, ui: &mut Ui<'_>, book: &Manuscript<'_>) -> Option<Value> {
         let mut req = None;
         if ui.button("管理服务").outline().icon(I::Settings).clicked() {
             self.manage = true;
         }
-        let folder = &state["cloudFolder"];
+        let folder = book.cloud_folder;
         if folder.is_null() {
             if list(&self.services).is_empty() {
                 info(ui, "请先连接文档账号。");
@@ -464,7 +464,7 @@ impl Documents {
                 })
                 .collect();
             if ui.select(&mut self.server, &services).w_fill().changed() {
-                self.choose(state, Some(&self.server.clone()));
+                self.choose(book, Some(&self.server.clone()));
             }
         } else {
             ui.text(format!("本书云端文件夹 · {}", s(&folder["title"])))
@@ -507,19 +507,16 @@ impl Documents {
             return None;
         }
         let mut targets = choices(TARGETS);
-        for m in list(&state["materials"])
-            .iter()
-            .filter(|m| m["archived"] == false)
-        {
+        for m in book.materials.iter().filter(|m| m["archived"] == false) {
             targets.push((
                 format!("material:{}", m["id"]),
                 format!("{} · {}  #{}", s(&m["kind"]), s(&m["title"]), m["id"]),
             ));
         }
         if ui.select(&mut self.target, &targets).w_fill().changed() {
-            self.choose(state, None);
+            self.choose(book, None);
         }
-        let link = self.link(state);
+        let link = self.link(book);
         if !link.is_null() {
             info(
                 ui,
@@ -575,28 +572,35 @@ impl Documents {
 }
 impl Studio {
     pub(super) fn cloud(&mut self, mut a: Value) -> Result<()> {
+        let snapshot = self.snapshot()?;
+        let book = snapshot.require_book()?;
+        a["binding"] = book.cloud_folder["binding"].clone();
         if let Some(id) = s(&a["target"])
             .strip_prefix("material:")
             .and_then(|id| id.parse::<u64>().ok())
         {
-            let doc = list(&self.state["materials"])
+            let doc = book
+                .materials
                 .iter()
                 .find(|m| m["id"] == id)
                 .context("资料不存在")?;
             a["revision"] = doc["revision"].clone();
         }
         self.error.clear();
-        a["binding"] = self.state["cloudFolder"]["binding"].clone();
         self.docs.poll_at = None;
         self.docs.action = s(&a["action"]).into();
         self.docs.operation = s(&a["config"]["operation"]).into();
         self.remote
-            .send(self.scoped(a))
+            .send(self.scoped(a)?)
             .map_err(|_| anyhow::anyhow!("文档服务已停止"))?;
         self.busy = true;
         Ok(())
     }
     pub(super) fn cloud_reply(&mut self, v: Value) -> Result<()> {
+        let no_folder = {
+            let snapshot = Snapshot::with_lists(&self.state, Some(&self.lists))?;
+            snapshot.require_book()?.cloud_folder.is_null()
+        };
         self.notice = s(&v["message"]).into();
         let d = &mut self.docs;
         match d.action.as_str() {
@@ -626,8 +630,8 @@ impl Studio {
                 d.auth = Value::Null;
                 d.personal = false;
                 d.remove.clear();
-                d.manage = (list(&d.services).is_empty() && self.state["cloudFolder"].is_null())
-                    || d.action == "config" && !saved;
+                d.manage =
+                    (list(&d.services).is_empty() && no_folder) || d.action == "config" && !saved;
                 if d.action == "services" && v["pendingTencent"]["id"].is_string() {
                     d.manage = true;
                     d.provider = "tencent".into();
@@ -636,9 +640,13 @@ impl Studio {
                     d.alias = s(&d.auth["name"]).into();
                 }
                 let alias = d.alias.trim().to_string();
-                d.choose(&self.state, saved.then_some(alias.as_str()));
+                {
+                    let snapshot = Snapshot::with_lists(&self.state, Some(&self.lists))?;
+                    let book = snapshot.require_book()?;
+                    d.choose(book, saved.then_some(alias.as_str()));
+                }
                 if !d.manage
-                    && self.state["cloudFolder"].is_null()
+                    && no_folder
                     && list(&d.services)
                         .iter()
                         .any(|item| item["name"] == d.server && item["provider"] == "tencent")
@@ -650,19 +658,26 @@ impl Studio {
             }
             _ => {
                 let state = self.request(json!({"op":"load"}))?;
-                self.receive(state);
-                self.docs.choose(&self.state, None);
+                self.receive(state)?;
+                let snapshot = Snapshot::with_lists(&self.state, Some(&self.lists))?;
+                let book = snapshot.require_book()?;
+                self.docs.choose(book, None);
             }
         }
         Ok(())
     }
     pub(super) fn service_ui(&mut self, ui: &mut Ui<'_>) -> Result<()> {
+        let (name, no_folder) = {
+            let snapshot = Snapshot::with_lists(&self.state, Some(&self.lists))?;
+            let book = snapshot.require_book()?;
+            (book.name.to_owned(), book.cloud_folder.is_null())
+        };
         let d = &mut self.docs;
-        ui.text(format!("《{}》", s(&self.state["name"])))
+        ui.text(format!("《{name}》"))
             .font_semibold()
             .text_size(19)
             .w_fill();
-        if d.manage && self.state["cloudFolder"].is_null() && d.auth.is_null() && !d.personal {
+        if d.manage && no_folder && d.auth.is_null() && !d.personal {
             info(
                 ui,
                 "连接账号后，可为本书绑定腾讯文档文件夹、Google Drive 文件夹或 Notion 父页面。",
@@ -674,12 +689,14 @@ impl Studio {
                 .clicked()
                 .then(|| json!({"action":"services"}))
         } else if d.manage {
-            d.accounts(ui, !self.state["cloudFolder"].is_null())?
+            d.accounts(ui, !no_folder)?
                 .map(|cfg| json!({"action":"config","config":cfg}))
         } else if !d.preview.is_null() {
             d.compare(ui)
         } else {
-            d.select_document(ui, &self.state)
+            let snapshot = Snapshot::with_lists(&self.state, Some(&self.lists))?;
+            let book = snapshot.require_book()?;
+            d.select_document(ui, book)
         };
         if let Some(a) = req {
             self.cloud(a)?;

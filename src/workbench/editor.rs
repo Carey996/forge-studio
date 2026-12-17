@@ -4,9 +4,13 @@ const GREEN: Color = Color::hex(0x357568);
 const PAPER: Color = Color::hex(0xfffefa);
 const WASH: Color = Color::hex(0xf5f4ef);
 
-fn issue_cards(ui: &mut Ui<'_>, records: &Value, editor: Option<&Editor>) -> Option<String> {
+fn issue_cards(
+    ui: &mut Ui<'_>,
+    records: &[Value],
+    editor: Option<&EditorSession>,
+) -> Option<String> {
     let mut locate = None;
-    for r in list(records) {
+    for r in records {
         if list(&r["issues"]).is_empty() {
             info(ui, s(&r["summary"]));
         }
@@ -51,6 +55,7 @@ fn issue_cards(ui: &mut Ui<'_>, records: &Value, editor: Option<&Editor>) -> Opt
 }
 impl Studio {
     pub(super) fn welcome(&mut self, ui: &mut Ui<'_>) -> Result<()> {
+        let home = self.snapshot()?.home.to_owned();
         ui.column()
             .fill()
             .py(20)
@@ -71,7 +76,7 @@ impl Studio {
                         .large()
                         .clicked()
                     {
-                        self.show("新建作品")?;
+                        self.show(Panel::NewBook)?;
                     }
                     if ui
                         .button("导入书稿")
@@ -80,12 +85,15 @@ impl Studio {
                         .large()
                         .clicked()
                     {
-                        self.show("导入书稿")?;
+                        self.show(Panel::ImportBook)?;
                     }
                     Ok(())
                 })?;
+                if ui.button("回收站").icon(I::Trash).ghost().clicked() {
+                    self.show(Panel::Trash)?;
+                }
                 ui.spacer();
-                ui.text(format!("本地书库   ·   {}", s(&self.state["home"])))
+                ui.text(format!("本地书库   ·   {home}"))
                     .text_size(12)
                     .muted();
                 Ok(())
@@ -103,29 +111,29 @@ impl Studio {
                 ui.image(&self.logo).size(32, 32);
                 ui.text("叙炉  ").font_semibold().text_size(20);
                 if tool(ui, I::Folders, "我的书库") {
-                    self.show("我的书库")?;
+                    self.show(Panel::Library)?;
                 }
                 if tool(ui, I::Layers, "故事设定") {
-                    self.show("故事设定")?;
+                    self.show(Panel::Settings)?;
                 }
                 if tool(ui, I::History, "版本记录") {
-                    self.show("版本记录")?;
+                    self.show(Panel::Versions)?;
                 }
                 if tool(ui, I::Send, "投稿") {
-                    self.show("投稿")?;
+                    self.show(Panel::Publish)?;
                 }
                 ui.spacer();
                 if ui
-                    .button(if self.edit.failed {
+                    .button(if self.session.failed {
                         "保存失败"
-                    } else if self.edit.dirty.is_some() {
+                    } else if self.session.dirty.is_some() {
                         "待保存"
                     } else {
                         "已保存到本地"
                     })
                     .ghost()
                     .small()
-                    .icon(if self.edit.dirty.is_some() {
+                    .icon(if self.session.dirty.is_some() {
                         I::Save
                     } else {
                         I::Check
@@ -141,10 +149,21 @@ impl Studio {
                     self.notice = "已保存到本地".into();
                 }
                 if tool(ui, I::Cloud, "云文档") {
-                    self.show("云文档")?;
+                    self.show(Panel::Cloud)?;
                 }
-                if ui.button("MCP 接入").outline().icon(I::Link).clicked() {
-                    self.show("MCP 接入")?;
+                if ui.button("自动创作").outline().icon(I::Cpu).clicked() {
+                    self.show_local_agent()?;
+                }
+                if ui.button("外部协作").outline().icon(I::Link).clicked() {
+                    self.show(Panel::Mcp)?;
+                }
+                if ui
+                    .button("Agent 管理")
+                    .outline()
+                    .icon(I::Settings)
+                    .clicked()
+                {
+                    self.show(Panel::ApiManager)?;
                 }
                 Ok(())
             })
@@ -157,10 +176,19 @@ impl Studio {
             .gap(8)
             .bg(WASH)
             .children(|ui| -> Result<()> {
+                let (name, home, toc, current) = {
+                    let snapshot = self.snapshot()?;
+                    let book = snapshot.require_book()?;
+                    (
+                        book.name.to_owned(),
+                        snapshot.home.to_owned(),
+                        book.toc.clone(),
+                        book.scope.chapter,
+                    )
+                };
                 ui.image(&self.cover)
                     .size(self.left - 32., (self.left - 32.) * 0.5375);
-                let toc = list(&self.state["toc"]);
-                ui.text(s(&self.state["name"]))
+                ui.text(&name)
                     .w_fill()
                     .truncate()
                     .font_semibold()
@@ -170,32 +198,35 @@ impl Studio {
                     format!(
                         "共 {} 章    ·    {} 字",
                         toc.len(),
-                        toc.iter().map(|v| num(&v["count"])).sum::<u64>()
+                        toc.iter().map(|v| v.count).sum::<u64>()
                     ),
                 );
                 ui.separator();
                 for row in [
                     [
-                        (PLANNING, "选题定位、剧情设计与连载计划"),
-                        (RESEARCH, "来源笔记、事实核验与同类作品分析"),
+                        (Panel::Planning, "选题定位、剧情设计与连载计划"),
+                        (Panel::Research, "来源笔记、事实核验与同类作品分析"),
                     ],
                     [
-                        ("作品资料", "全部资料、人物设定与分卷大纲"),
-                        ("工作区", "绑定本地文件夹，设置外部 Agent 的工作目录"),
+                        (Panel::Materials, "全部资料、人物设定与分卷大纲"),
+                        (
+                            Panel::Workspace,
+                            "绑定本地文件夹，设置外部 Agent 的工作目录",
+                        ),
                     ],
                 ] {
                     let panel = ui.row().w_fill().gap(6).children(|ui| {
                         let mut selected = None;
-                        for (name, hint) in row {
+                        for (panel, hint) in row {
                             if ui
-                                .button(name)
+                                .button(panel.label())
                                 .small()
                                 .outline()
                                 .w_fill()
                                 .tooltip(hint)
                                 .clicked()
                             {
-                                selected = Some(name);
+                                selected = Some(panel);
                             }
                         }
                         selected
@@ -204,26 +235,29 @@ impl Studio {
                         return self.show(panel);
                     }
                 }
-                let add = ui.row().w_fill().items_center().children(|ui| {
+                let (add, delete) = ui.row().w_fill().items_center().children(|ui| {
                     ui.text("章节目录").font_semibold();
                     ui.spacer();
-                    ui.button("新章").icon(I::Plus).small().outline().clicked()
+                    let delete = icon(ui, I::Trash, "删除当前章节");
+                    (
+                        ui.button("新章").icon(I::Plus).small().outline().clicked(),
+                        delete,
+                    )
                 });
-                ui.text_input(&mut self.filter)
+                ui.text_input(&mut self.session.filter)
                     .icon(I::Search)
                     .clearable()
                     .placeholder("搜索章节")
                     .w_fill();
-                let current = num(&self.state["chapter"]);
                 let mut active = current;
-                let reveal = std::mem::take(&mut self.reveal_chapter);
+                let reveal = std::mem::take(&mut self.session.reveal_chapter);
                 ui.scroll().fill().gap(4).children(|ui| {
                     let mut found = false;
-                    for c in toc {
-                        let n = num(&c["chapter"]);
-                        let title = s(&c["title"]);
-                        if !title.contains(self.filter.trim())
-                            && !format!("{n:02}").contains(self.filter.trim())
+                    for c in toc.iter() {
+                        let n = c.chapter;
+                        let title = c.title.as_str();
+                        if !title.contains(self.session.filter.trim())
+                            && !format!("{n:02}").contains(self.session.filter.trim())
                         {
                             continue;
                         }
@@ -238,11 +272,11 @@ impl Studio {
                             ui.with_theme(t, |ui| {
                                 let item =
                                     ui.sidebar_item(&mut active, n, format!("{n:02}    {title}"));
-                                let item = if c["issues"] == true {
+                                let item = if c.issues {
                                     item.badge("!")
-                                } else if num(&c["pending"]) > 0 {
-                                    item.badge(num(&c["pending"]))
-                                } else if c["signed"] == true {
+                                } else if c.pending > 0 {
+                                    item.badge(c.pending)
+                                } else if c.signed {
                                     item.badge("✓")
                                 } else {
                                     item
@@ -258,8 +292,11 @@ impl Studio {
                         info(ui, "没有匹配的章节");
                     }
                 });
+                if delete {
+                    return self.begin_delete(None);
+                }
                 if add {
-                    self.show("新建章节")?;
+                    self.show(Panel::NewChapter)?;
                 }
                 if active != current {
                     self.select_chapter(active)?;
@@ -270,7 +307,7 @@ impl Studio {
                     .items_center()
                     .children(|ui| -> Result<()> {
                         if tool(ui, I::FolderOpen, "书库目录") {
-                            open(s(&self.state["home"]))?;
+                            open(&home)?;
                         }
                         ui.spacer();
                         if tool(ui, I::Download, "导出") {
@@ -283,12 +320,21 @@ impl Studio {
         self.handle(r);
     }
     fn tabs(&mut self, ui: &mut Ui<'_>) -> Result<()> {
-        let current = num(&self.state["chapter"]);
-        let pos = self.tabs.iter().position(|n| *n == current).unwrap_or(0);
+        let (current, toc) = {
+            let snapshot = self.snapshot()?;
+            let book = snapshot.require_book()?;
+            (book.scope.chapter, book.toc.clone())
+        };
+        let pos = self
+            .session
+            .tabs
+            .iter()
+            .position(|n| *n == current)
+            .unwrap_or(0);
         let visible = if ui.available_width() < 520. { 2 } else { 3 };
         let first = pos
             .saturating_sub(1)
-            .min(self.tabs.len().saturating_sub(visible));
+            .min(self.session.tabs.len().saturating_sub(visible));
         let mut switch = None;
         let mut close = None;
         ui.row()
@@ -299,8 +345,13 @@ impl Studio {
             .gap(4)
             .bg(WASH)
             .children(|ui| {
-                for &n in self.tabs.iter().skip(first).take(visible) {
-                    let name = s(&self.state["toc"][n as usize - 1]["title"]);
+                for &n in self.session.tabs.iter().skip(first).take(visible) {
+                    let name = n
+                        .checked_sub(1)
+                        .and_then(|i| usize::try_from(i).ok())
+                        .and_then(|i| toc.get(i))
+                        .map(|c| c.title.as_str())
+                        .unwrap_or_default();
                     let short = name.chars().take(4).collect::<String>();
                     ui.row()
                         .items_center()
@@ -318,7 +369,7 @@ impl Studio {
                             {
                                 switch = Some(n);
                             }
-                            if self.tabs.len() > 1
+                            if self.session.tabs.len() > 1
                                 && ui
                                     .button("关闭")
                                     .small()
@@ -333,8 +384,9 @@ impl Studio {
                         });
                 }
                 ui.spacer();
-                if self.tabs.len() > visible {
+                if self.session.tabs.len() > visible {
                     let options: Vec<_> = self
+                        .session
                         .tabs
                         .iter()
                         .map(|n| (*n, format!("第 {n} 章")))
@@ -347,9 +399,9 @@ impl Studio {
             });
         if let Some(n) = close {
             if n == current {
-                self.select_chapter(self.tabs[if pos == 0 { 1 } else { pos - 1 }])?;
+                self.select_chapter(self.session.tabs[if pos == 0 { 1 } else { pos - 1 }])?;
             }
-            self.tabs.retain(|v| *v != n);
+            self.session.tabs.retain(|v| *v != n);
         } else if let Some(n) = switch
             && n != current
         {
@@ -357,26 +409,31 @@ impl Studio {
         }
         Ok(())
     }
-    pub(super) fn editor(&mut self, ui: &mut Ui<'_>) {
+    pub(super) fn editor(&mut self, ui: &mut Ui<'_>) -> Result<()> {
+        let (current, signed, versions) = {
+            let snapshot = self.snapshot()?;
+            let book = snapshot.require_book()?;
+            (book.scope.chapter, book.signed, book.versions.len())
+        };
         ui.column().fill().gap(0).bg(PAPER).children(|ui| {
-            if !self.focus {
+            if !self.session.focus {
                 let r = self.tabs(ui);
                 self.handle(r);
             }
             ui.column()
                 .fill()
-                .px(if self.focus { 120 } else { 32 })
+                .px(if self.session.focus { 120 } else { 32 })
                 .py(16)
                 .gap(14)
                 .children(|ui| {
-                    let n = num(&self.state["chapter"]);
+                    let n = current;
                     ui.row().items_center().w_fill().gap(8).children(|ui| {
                         ui.text(format!("第 {n:02} 章"))
                             .font_semibold()
                             .text_color(RUST);
-                        ui.text(if self.edit.dirty.is_some() {
+                        ui.text(if self.session.dirty.is_some() {
                             "编辑中"
-                        } else if self.state["signed"] == true {
+                        } else if signed {
                             "已定稿"
                         } else {
                             "草稿"
@@ -389,17 +446,21 @@ impl Studio {
                         }
                         if icon(
                             ui,
-                            if self.focus { I::Shrink } else { I::Expand },
-                            if self.focus {
+                            if self.session.focus {
+                                I::Shrink
+                            } else {
+                                I::Expand
+                            },
+                            if self.session.focus {
                                 "退出专注"
                             } else {
                                 "专注写作"
                             },
                         ) {
-                            self.focus = !self.focus;
+                            self.session.focus = !self.session.focus;
                         }
                     });
-                    let e = &mut self.edit;
+                    let e = &mut self.session;
                     ui.key(e.generation, |ui| {
                         let mut changed = ui.with_theme(ui.theme().with_font_size(26.), |ui| {
                             ui.text_input(&mut e.title)
@@ -424,16 +485,16 @@ impl Studio {
                                     .button("本章细纲")
                                     .ghost()
                                     .small()
-                                    .icon(if self.expanded {
+                                    .icon(if e.expanded {
                                         I::ChevronDown
                                     } else {
                                         I::ChevronRight
                                     })
                                     .clicked()
                                 {
-                                    self.expanded = !self.expanded;
+                                    e.expanded = !e.expanded;
                                 }
-                                if self.expanded {
+                                if e.expanded {
                                     let response = ui
                                         .textarea(&mut e.outline)
                                         .unframed()
@@ -483,83 +544,234 @@ impl Studio {
                         .muted()
                         .text_size(13);
                         ui.spacer();
-                        ui.text(format!(
-                            "{} px     ·     版本 {}",
-                            self.font,
-                            list(&self.state["versions"]).len()
-                        ))
-                        .muted()
-                        .text_size(13);
+                        ui.text(format!("{} px     ·     版本 {}", self.font, versions))
+                            .muted()
+                            .text_size(13);
                     });
                 });
         });
+        Ok(())
     }
     pub(super) fn reports(&mut self, ui: &mut Ui<'_>) {
-        let r=ui.column().fill().p(18).gap(14).bg(PAPER).children(|ui|->Result<()>{
-            ui.row().w_fill().items_center().children(|ui|{
-                ui.text("Agent 协作").font_semibold().text_size(18);ui.spacer();
-                if ui.button("调度台").small().outline().clicked(){let r=self.show("调度台");self.handle(r);}
-                if icon(ui,I::Refresh,"刷新报告"){let r=self.select_chapter(num(&self.state["chapter"]));self.handle(r);}
-            });
-            let candidates=list(&self.state["candidates"]);
-            ui.row().w_fill().gap(6).children(|ui|{
-                for (v,label) in [(false,"校验报告".into()),(true,format!("候选稿  {}",candidates.len()))]{
-                    let tab=ui.button(label).w_fill();
-                    if (if self.proposals==v{tab.primary()}else{tab.ghost()}).clicked(){self.proposals=v;}
-                }
-            });
-            let mut action=None;
-            let mut retry=None;
-            ui.scroll().fill().gap(14).children(|ui|{
-                if self.proposals{
-                    if candidates.is_empty(){info(ui,"暂无候选稿。运行本地 Agent 或接入外部写作 Agent 后，可在这里预览和采纳新稿。");}
-                    for c in candidates.iter().rev(){
-                        let id=num(&c["id"]);let reviews=&c["reviews"];
-                        let stale=c["epoch"]!=self.state["epoch"];
-                        ui.text(format!("稿件 #{id}   ·   {}",s(&c["agent"]))).font_semibold().w_fill();
-                        if stale{info(ui,"基准稿已更新，仅供预览");}
-                        else if list(reviews).is_empty(){info(ui,"等待复核");}
-                        issue_cards(ui,reviews,None);
-                        ui.row().gap(4).children(|ui|{
-                            if ui.button("预览").small().outline().clicked(){action=Some(("preview",id));}
-                            if ui.button("采纳").primary().small().disabled(stale||blocked(reviews)||list(reviews).is_empty()||blocked(&self.state["pre"])).clicked(){action=Some(("apply",id));}
-                            if ui.button("复核").small().disabled(stale||self.worker.is_some()).clicked(){retry=Some(id);}
-                            if ui.button("忽略").small().ghost().clicked(){action=Some(("dismiss",id));}
-                        });
+        let r = ui
+            .column()
+            .fill()
+            .p(18)
+            .gap(14)
+            .bg(PAPER)
+            .children(|ui| -> Result<()> {
+                let scope=self.scope()?;
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text("Agent 协作").font_semibold().text_size(18);
+                    ui.spacer();
+                    if icon(ui, I::Refresh, "刷新报告") {
+                        let r = self.select_chapter(scope.chapter);
+                        self.handle(r);
+                    }
+                });
+                let snapshot=Snapshot::with_lists(&self.state,Some(&self.lists))?;
+                let book=snapshot.require_book()?;
+                let (candidates,pre,post,expired_pre,expired_post)=(&book.candidates,book.pre,book.post,book.expired_pre,book.expired_post);
+                ui.row().w_fill().gap(6).children(|ui| {
+                    for (v, label) in [
+                        (false, "校验报告".into()),
+                        (true, format!("候选稿  {}", candidates.len())),
+                    ] {
+                        let tab = ui.button(label).w_fill();
+                        if (if self.session.proposals == v {
+                            tab.primary()
+                        } else {
+                            tab.ghost()
+                        })
+                        .clicked()
+                        {
+                            self.session.proposals = v;
+                        }
+                    }
+                });
+                let mut action = None;
+                let mut retry = None;
+                #[cfg(unix)]
+                let mut revision = None;
+                ui.scroll().fill().gap(14).children(|ui| {
+                    if self.session.proposals {
+                        if candidates.is_empty() {
+                            info(
+                                ui,
+                                "暂无候选稿。从「自动创作」或「外部协作」生成候选后，可在这里预览和采纳新稿。",
+                            );
+                        }
+                        for c in candidates.iter().rev() {
+                            let id = c.id;
+                            let stale = c.stale(scope);
+                            let label = |name: &str| {
+                                if candidates.len() > 1 {
+                                    format!("{name} #{id}")
+                                } else {
+                                    name.to_string()
+                                }
+                            };
+                            ui.text(format!("稿件 #{id}   ·   {}", c.agent))
+                                .font_semibold()
+                                .w_fill();
+                            if stale {
+                                info(ui, "基准稿已更新，仅供预览");
+                            } else if c.reviews.is_empty() {
+                                info(ui, "等待复核");
+                            }
+                            #[cfg(unix)]
+                            if !stale
+                                && c.blocked()
+                                && ui
+                                    .button("按报告修订")
+                                    .aria_label(label("按报告修订"))
+                                    .outline()
+                                    .disabled(self.worker.is_some())
+                                    .clicked()
+                            {
+                                revision = Some(id);
+                            }
+                            ui.row().gap(4).children(|ui| {
+                                if ui
+                                    .button("预览")
+                                    .aria_label(label("预览"))
+                                    .small()
+                                    .outline()
+                                    .clicked()
+                                {
+                                    action = Some(("preview", id));
+                                }
+                                if ui
+                                    .button("采纳")
+                                    .aria_label(label("采纳"))
+                                    .primary()
+                                    .small()
+                                    .disabled(!c.can_accept(self.session.dirty.is_some()))
+                                    .clicked()
+                                {
+                                    action = Some(("apply", id));
+                                }
+                                if ui
+                                    .button("复核")
+                                    .aria_label(label("复核"))
+                                    .small()
+                                    .disabled(stale || self.worker.is_some())
+                                    .clicked()
+                                {
+                                    retry = Some(id);
+                                }
+                                if ui
+                                    .button("忽略")
+                                    .aria_label(label("忽略"))
+                                    .small()
+                                    .ghost()
+                                    .clicked()
+                                {
+                                    action = Some(("dismiss", id));
+                                }
+                            });
+                            issue_cards(ui, &c.reviews, None);
+                            ui.separator();
+                        }
+                    } else {
+                        for (title, data, expired) in [
+                            ("细纲预检", pre, expired_pre),
+                            ("正文连续性", post, expired_post),
+                        ] {
+                            let (label, color) = if blocked_records(data) {
+                                ("有冲突", RUST)
+                            } else if !expired.is_empty() {
+                                ("已过期", RUST)
+                            } else if data.is_empty() {
+                                ("待校验", Color::hex(0x867f72))
+                            } else {
+                                ("已通过", GREEN)
+                            };
+                            ui.row().w_fill().items_center().children(|ui| {
+                                ui.text(title).font_semibold();
+                                ui.spacer();
+                                ui.text(label).text_size(13).text_color(color);
+                            });
+                            if let Some(record) = data.last() {
+                                info(ui, s(&record["agent"]));
+                            }
+                        }
                         ui.separator();
+                        for (title, records) in [
+                            ("细纲预检", expired_pre),
+                            ("正文连续性", expired_post),
+                        ] {
+                            if !records.is_empty() {
+                                info(ui, format!("{title} · 上次报告已过期"));
+                                if blocked_records(records) {
+                                    info(ui, "仍有硬冲突，请修订本章或重新校验后定稿。");
+                                }
+                                issue_cards(ui, records, None);
+                            }
+                        }
+                        if pre.is_empty()
+                            && post.is_empty()
+                            && expired_pre.is_empty()
+                            && expired_post.is_empty()
+                        {
+                            info(
+                                ui,
+                                "可从「自动创作」运行校验，对照故事设定、前后章检查。手写正文也可以直接定稿。",
+                            );
+                        }
+                        for records in [post, pre] {
+                            if let Some(q) =
+                                issue_cards(ui, records, Some(&self.session))
+                            {
+                                self.session.locate = Some(q);
+                                self.session.expanded = true;
+                                ui.request_repaint();
+                            }
+                        }
                     }
-                }else{
-                    for (k,t) in [("pre","细纲预检"),("post","正文连续性")]{
-                        let data=&self.state[k];
-                        let (label,color)=if blocked(data){("有冲突",RUST)}else if list(data).is_empty(){("待校验",Color::hex(0x867f72))}else{("已通过",GREEN)};
-                        ui.row().w_fill().items_center().children(|ui|{
-                            ui.text(t).font_semibold();ui.spacer();ui.text(label).text_size(13).text_color(color);
-                        });
-                        if let Some(record)=list(data).last(){info(ui,s(&record["agent"]));}
-                    }
-                    ui.separator();
-                    if list(&self.state["pre"]).is_empty()&&list(&self.state["post"]).is_empty(){info(ui,"可让本地 Agent 对照故事设定、前后章进行校验。手写正文也可以直接定稿。");}
-                    for k in ["post","pre"]{
-                        if let Some(q)=issue_cards(ui,&self.state[k],Some(&self.edit)){self.edit.locate=Some(q);self.expanded=true;ui.request_repaint();}
+                });
+                if let Some((op, id)) = action {
+                    self.save()?;
+                    let req = json!({"op":op,"proposal":id});
+                    if op == "preview" {
+                        self.form.preview = self.request(req)?;
+                        self.panel = Some(Panel::CandidatePreview);
+                    } else {
+                        self.change(req)?;
+                        if op == "apply" {
+                            self.session.proposals = false;
+                        }
                     }
                 }
+                #[cfg(unix)]
+                if let Some(id) = revision {
+                    self.show(Panel::ChapterTask)?;
+                    self.form.chapter_task.selected = Some(id);
+                }
+                if let Some(id) = retry {
+                    self.show(Panel::LocalAgent)?;
+                    self.form.agent.proposal = Some(id);
+                }
+                if self.worker.is_some() {
+                    self.task_controls(ui);
+                }
+                let (signed, can_finalize) = {
+                    let snapshot = self.snapshot()?;
+                    let book = snapshot.require_book()?;
+                    (book.signed, book.can_finalize(self.session.dirty.is_some()))
+                };
+                if ui
+                    .button(if signed { "已定稿" } else { "确认定稿" })
+                    .icon(I::Check)
+                    .w_fill()
+                    .primary()
+                    .disabled(!can_finalize)
+                    .clicked()
+                {
+                    self.change(json!({"op":"approve"}))?;
+                }
+                Ok(())
             });
-            if let Some((op,id))=action{
-                self.save()?;
-                let req=json!({"op":op,"proposal":id});
-                if op=="preview"{self.form.preview=self.request(req)?;self.panel="候选稿预览";}
-                else{self.change(req)?;if op=="apply"{self.proposals=false;}}
-            }
-            if let Some(id)=retry{self.show("本地 Agent")?;self.form.proposal=Some(id);}
-            if !self.progress.is_empty(){info(ui,&self.progress);}
-            if let Some(cancel)=&self.worker{
-                if ui.button("停止任务").danger().w_fill().clicked(){cancel.store(true,Ordering::Relaxed);}
-            }else if ui.button("本地 Agent").icon(I::Cpu).outline().w_fill().clicked(){self.show("本地 Agent")?;}
-            let signed=self.state["signed"]==true;
-            if ui.button(if signed{"已定稿"}else{"确认定稿"}).icon(I::Check).w_fill().primary()
-            .disabled(signed||self.edit.dirty.is_some()||self.edit.count==0||blocked(&self.state["pre"])||blocked(&self.state["post"])).clicked(){self.change(json!({"op":"approve"}))?;}
-            Ok(())
-        });
         self.handle(r);
     }
 }
