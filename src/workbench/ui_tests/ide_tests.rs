@@ -559,3 +559,83 @@ fn manual_handoff_skips_mcp_query_ignores_stale_results_and_restores_mcp() -> Re
     assert!(!ui.app.form.ide.active);
     Ok(())
 }
+
+#[test]
+fn signed_polish_and_stale_sibling() -> Result<()> {
+    use forge_studio::mcp::Server;
+    let (dir, mut ui) = editor()?;
+    {
+        let store = forge_studio::store::Store::open(dir.path())?;
+        let mut book = store.read(1)?;
+        let mut chapter = book.chapters[0].clone();
+        chapter.signed = false;
+        book.chapters.truncate(2);
+        book.chapters.resize(10, chapter);
+        store.commit(1, &mut book)?;
+    }
+    let server = |role| Server { root: dir.path().into(), scope: Some(1), role };
+    let writer = server(novel_engine::Role::Writer);
+    let reviewer = server(novel_engine::Role::Reviewer);
+    let pre = |chapter, epoch| reviewer.call("review", &json!({"book":1,"chapter":chapter,"epoch":epoch,"phase":"pre","agent":"校验","report":{"summary":"通过","issues":[]}}));
+    let post = |chapter, proposal| reviewer.call("review", &json!({"book":1,"chapter":chapter,"epoch":1,"phase":"post","proposal":proposal,"agent":"校验","report":{"summary":"通过","issues":[]}}));
+    let mut ids = vec![];
+    for chapter in 1..=10 {
+        pre(chapter, 1)?;
+        let result = writer.call("propose", &json!({"book":1,"chapter":chapter,"epoch":1,"agent":"精修","body":format!("精修第{chapter}章")}))?;
+        ids.push(num(&result["proposal"]));
+    }
+    ui.app.select_chapter(1)?;
+    let old = ui.app.session.body.clone();
+    ui.app.session.proposals = true;
+    ui.frame();
+    assert_eq!(ui.app.state["signed"], true);
+    assert!(ui.find(Role::Button, "采纳").unwrap().node.is_disabled());
+    assert!(ui.app.request(json!({"op":"apply","proposal":ids[0]})).unwrap_err().to_string().contains("写后"));
+    ui.click(Role::Button, "预览");
+    ui.frame();
+    assert_eq!(ui.app.form.preview["body"], "精修第1章");
+    assert!(ui.find(Role::Button, "只看改动").is_some());
+    ui.click(Role::Button, "全文对照");
+    ui.frame();
+    assert!(ui.find(Role::Label, "当前正文").is_some());
+    ui.click(Role::Button, "只看改动");
+    ui.frame();
+    assert!(ui.find(Role::Label, "当前正文").is_none());
+    assert_eq!(ui.app.session.body, old);
+    ui.click(Role::Button, "关闭面板");
+    post(1, ids[0])?;
+    post(2, ids[1])?;
+    ui.app.select_chapter(1)?;
+    ui.app.session.proposals = true;
+    ui.frame();
+    ui.click(Role::Button, "采纳");
+    assert_eq!(ui.app.session.body, "精修第1章");
+    assert_eq!(ui.app.state["signed"], false);
+    ui.app.select_chapter(2)?;
+    assert_eq!(ui.app.state["signed"], false);
+    assert!(ui.app.request(json!({"op":"apply","proposal":ids[1]})).is_err());
+    assert!(ui.app.request(json!({"op":"resubmit","proposal":ids[1]})).is_err());
+    pre(2, 2)?;
+    ui.app.select_chapter(2)?;
+    ui.app.session.proposals = true;
+    ui.frame();
+    ui.click(Role::Button, "重新提交");
+    ui.frame();
+    let new = num(&ui.app.state["candidates"][0]["id"]);
+    assert_ne!(new, ids[1]);
+    assert_eq!(ui.app.state["candidates"][0]["reviews"], json!([]));
+    assert!(ui.find(Role::Button, "采纳").unwrap().node.is_disabled());
+    assert!(!ui.find(Role::Button, "复核").unwrap().node.is_disabled());
+    for chapter in 3..=10 {
+        ui.app.select_chapter(chapter)?;
+        let pid = ids[chapter as usize - 1];
+        assert_eq!(ui.app.request(json!({"op":"preview","proposal":pid}))?["body"], format!("精修第{chapter}章"));
+        pre(chapter, 2)?;
+        ui.app.change(json!({"op":"resubmit","proposal":pid}))?;
+        assert_eq!(ui.app.state["candidates"][0]["epoch"], 2);
+    }
+    ui.app.select_chapter(1)?;
+    ui.app.change(json!({"op":"restore","index":0}))?;
+    assert_eq!(ui.app.session.body, old);
+    Ok(())
+}

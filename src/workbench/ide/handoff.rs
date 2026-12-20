@@ -16,7 +16,7 @@ impl Step {
         let snapshot = Snapshot::read(state)?;
         let book = snapshot.require_book()?;
         ensure!(
-            book.draft.body.trim().is_empty(),
+            book.draft.body.trim().is_empty() || !book.candidates.is_empty(),
             "本章已有正文，请先选择空章。手动传递不会覆盖正文。"
         );
         ensure!(
@@ -35,6 +35,10 @@ impl Step {
             .iter()
             .filter(|c| c.epoch == book.scope.epoch);
         let Some(candidate) = active.next() else {
+            ensure!(
+                book.draft.body.trim().is_empty(),
+                "候选稿已过期，请回到候选稿列表重新提交，再复核新编号。"
+            );
             return Ok(Self::Draft);
         };
         ensure!(
@@ -236,6 +240,22 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_chapter_allows_manual_review_only_for_current_candidate() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        crate::support::seed(temp.path())?;
+        let mut state = desktop::handle(temp.path(), &json!({"op":"load","book":1,"chapter":1}))?;
+        assert_eq!(state["signed"], true);
+        assert!(Step::next(&state).is_err());
+        state["candidates"] = json!([{"id":7,"epoch":1,"agent":"精修","reviews":[]}]);
+        assert_eq!(Step::next(&state)?, Step::Pre);
+        state["pre"] = json!([{"review":{"summary":"通过","issues":[]}}]);
+        assert_eq!(Step::next(&state)?, Step::Post(7));
+        state["epoch"] = json!(2);
+        assert!(Step::next(&state).is_err());
+        Ok(())
+    }
+
     #[test]
     fn manual_import_rejects_stale_or_out_of_scope_results_and_blockers() -> Result<()> {
         let temp = tempfile::tempdir()?;

@@ -68,6 +68,12 @@ pub(super) fn list(cli: &str) -> Result<()> {
             )?)?;
             let mut ids = Vec::new();
             deepseek(&schema, &mut ids);
+            if schema["x-cordis"]["complete"] == false {
+                ensure!(
+                    !ids.is_empty(),
+                    "DSH 未列出模型，请核对 headless 配置或手动输入模型 ID"
+                );
+            }
             ids.push(local::DSH_ACCOUNT_MODEL.to_owned());
             (
                 "DSH · deepseek-account 使用桌面账号，裸模型名使用官方 API Key",
@@ -171,6 +177,20 @@ fn codex() -> Result<Vec<String>> {
         .map(String::from)
         .collect())
 }
+// DSH 0.3.0-rc.4 exits 1 for an incomplete schema even when model defaults
+// are intact. Only tolerate the known, unrelated skillsUrls projection warning.
+fn usable_dsh_schema(output: &str) -> bool {
+    let Ok(schema) = serde_json::from_str::<Value>(output) else {
+        return false;
+    };
+    let meta = &schema["x-cordis"];
+    meta["profile"] == "headless" && meta["complete"] == false
+        && schema["$defs"].is_object()
+        && meta["diagnostics"].as_array().is_some_and(|rows| !rows.is_empty()
+            && rows.iter().all(|d| d["level"] == "warning" && d["message"] ==
+                "config/skillsUrls/items: transform callback validation and normalization are not executed or projected"))
+}
+
 fn invoke(cli: &str, args: &[&str], input: Option<Value>) -> Result<String> {
     let dir = tempfile::tempdir()?;
     let mut cmd = local::client_command(local::executable(cli).context("未安装此客户端")?);
@@ -212,14 +232,21 @@ fn invoke(cli: &str, args: &[&str], input: Option<Value>) -> Result<String> {
         let _ = child.kill();
         let _ = child.wait();
     }
-    ensure!(
-        result?.success(),
-        "读取模型失败，请检查客户端版本及登录状态，或手动输入"
-    );
+    let status = result?;
     let output = reader
         .join()
         .map_err(|_| anyhow::anyhow!("无法读取客户端输出"))??;
     ensure!(output.len() <= LIMIT as usize, "模型列表过大");
+    if !status.success() {
+        if cli == "dsh" && args == ["--profile", "headless", "--dump-config-schema"] {
+            ensure!(
+                status.code() == Some(1) && usable_dsh_schema(&output),
+                "DSH 未能导出模型列表，请检查客户端版本和 headless 配置。桌面账号可手动输入 deepseek-account/deepseek-flash"
+            );
+        } else {
+            bail!("读取模型失败，请检查客户端版本及登录状态，或手动输入");
+        }
+    }
     Ok(output)
 }
 fn api_models() -> Result<Vec<String>> {

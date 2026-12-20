@@ -31,6 +31,7 @@ pub enum Command<'a> {
     Approve,
     Dismiss(u64),
     Accept(u64),
+    Resubmit(u64),
     Propose {
         agent: &'a str,
         body: &'a str,
@@ -144,6 +145,7 @@ impl NovelEngine<'_> {
             Command::Restore(index) => b.restore(n, index, at)?,
             Command::Approve => b.approve(n)?,
             Command::Dismiss(pid) => b.dismiss(n, pid)?,
+            Command::Resubmit(pid) => b.resubmit(n, pid, at)?,
             Command::Accept(pid) => b.accept(n, pid, at, |hash| s.text(id, hash))?,
             Command::Propose { agent, body } => {
                 proposal =

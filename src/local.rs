@@ -354,6 +354,35 @@ pub(crate) fn answer(cli: &str, ok: bool, stdout: &[u8], stderr: &[u8]) -> Resul
                 label(cli)
             );
         }
+        if cli == "dsh" {
+            if contains(&[
+                "no api key",
+                "missing api key",
+                "api key not found",
+                "api key is missing",
+            ]) {
+                if details.contains("deepseek-official") {
+                    bail!(
+                        "DSH 官方 API 未找到 API Key。使用已登录的桌面账号请选「DSH · 桌面账号」或输入 deepseek-account/deepseek-flash，再测试校验员"
+                    );
+                }
+                bail!("DSH 未找到当前服务的 API Key，请核对 headless 服务和凭据配置");
+            }
+            if contains(&[
+                "unauthorized",
+                "http 401",
+                "未登录",
+                "not logged in",
+                "authentication required",
+                "invalid api key",
+                "login required",
+            ]) {
+                bail!(
+                    "DSH 认证失败。桌面账号请检查 DeepSeek Harness 登录状态，API 模型请检查对应服务的密钥"
+                );
+            }
+            bail!("DSH 未正常完成，请核对 headless 配置、模型 ID 和客户端版本");
+        }
         if contains(&[
             "authentication required",
             "auth method",
@@ -661,6 +690,22 @@ mod tests {
             assert!(err.contains(hint) && !err.contains("private"), "{err}");
         }
     }
+    #[test]
+    fn dsh_diagnostics_do_not_conflate_components_and_credentials() {
+        let error = |msg: &str| {
+            answer("dsh", false, b"", msg.as_bytes())
+                .unwrap_err()
+                .to_string()
+        };
+        let missing = error("deepseek-official: No API key. private-marker");
+        assert!(missing.contains(DSH_ACCOUNT_MODEL) && !missing.contains("private-marker"));
+        assert!(error("HTTP 401 Unauthorized").contains("认证失败"));
+        assert!(error("credentials plugin failed").contains("headless"));
+        assert!(error("credential fetch failed").contains("网络"));
+        assert!(error("unknown model").contains("模型不可用"));
+        assert!(answer("dsh", false, b"valid-looking reply", b"warning").is_err());
+    }
+
     #[test]
     fn dsh_overlays_only_an_explicit_model() {
         assert!(!dsh_patch("").contains("agent-default-model"));

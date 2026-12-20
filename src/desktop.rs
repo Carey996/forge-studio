@@ -29,6 +29,7 @@ fn edit_command<'a>(op: &str, a: &'a Value) -> Result<Option<Command<'a>>> {
         "restore" => Command::Restore(version_index(a)?),
         "approve" => Command::Approve,
         "dismiss" => Command::Dismiss(proposal(a)?),
+        "resubmit" => Command::Resubmit(proposal(a)?),
         "apply" => Command::Accept(proposal(a)?),
         "settings" => Command::Settings {
             name: field(a, "name")?,

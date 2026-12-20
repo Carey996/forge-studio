@@ -441,6 +441,25 @@ impl Studio {
                         .muted()
                         .text_size(13);
                         ui.spacer();
+                        for (field, text) in [
+                            ("标题", &self.session.title),
+                            ("正文", &self.session.body),
+                        ] {
+                            if ui.button(format!("复制{field}"))
+                                .small()
+                                .outline()
+                                .disabled(text.trim().is_empty())
+                                .clicked()
+                            {
+                                ui.copy_text(text.clone());
+                                let status = if signed && self.session.dirty.is_none() {
+                                    "已定稿"
+                                } else {
+                                    "未定稿"
+                                };
+                                self.notice = format!("已复制第 {n} 章{field} · {status}");
+                            }
+                        }
                         if icon(ui, I::Font, "调整正文字号") {
                             self.font = if self.font >= 22 { 16 } else { self.font + 2 };
                         }
@@ -614,10 +633,32 @@ impl Studio {
                             ui.text(format!("稿件 #{id}   ·   {}", c.agent))
                                 .font_semibold()
                                 .w_fill();
+                            let busy = self.worker.is_some() || self.session.dirty.is_some();
+                            let needs_pre = pre.is_empty() || blocked_records(pre);
+                            if book.signed {
+                                info(ui, "已定稿，仍可采纳。原稿可从版本历史恢复。");
+                            }
+                            if self.session.dirty.is_some() {
+                                info(ui, "请先保存修改，再核对候选稿版本。");
+                            }
                             if stale {
-                                info(ui, "基准稿已更新，仅供预览");
+                                info(ui, "候选稿已过期。预览对比后可用原文重新提交，替换旧编号并清空旧复核。");
+                            }
+                            if needs_pre {
+                                info(ui, if blocked_records(pre) { "细纲有硬冲突，请修改后重新预检。" } else { "缺少当前版本的细纲预检。" });
+                                if ui.button("打开细纲预检").disabled(busy).clicked() {
+                                    retry = Some(None);
+                                }
+                            } else if stale {
+                                if ui.button("重新提交").aria_label(label("重新提交")).disabled(busy).clicked() {
+                                    action = Some(("resubmit", id));
+                                }
                             } else if c.reviews.is_empty() {
-                                info(ui, "等待复核");
+                                info(ui, "缺少候选稿写后校验，请点击「复核」。");
+                            } else if c.blocked() {
+                                info(ui, "复核有硬冲突，请修订后重新提交。");
+                            } else {
+                                info(ui, "采纳将取消本章及后续定稿，其他候选和校验将过期。");
                             }
                             #[cfg(unix)]
                             if !stale
@@ -655,10 +696,10 @@ impl Studio {
                                     .button("复核")
                                     .aria_label(label("复核"))
                                     .small()
-                                    .disabled(stale || self.worker.is_some())
+                                    .disabled(stale || busy || needs_pre)
                                     .clicked()
                                 {
-                                    retry = Some(id);
+                                    retry = Some(Some(id));
                                 }
                                 if ui
                                     .button("忽略")
@@ -735,10 +776,15 @@ impl Studio {
                     let req = json!({"op":op,"proposal":id});
                     if op == "preview" {
                         self.form.preview = self.request(req)?;
+                        self.form.diff = draft_diff::Preview::new(&self.session.body, s(&self.form.preview["body"]));
                         self.panel = Some(Panel::CandidatePreview);
                     } else {
                         self.change(req)?;
-                        if op == "apply" {
+                        if op == "resubmit" {
+                            self.session.proposals = true;
+                            self.notice = "已重新提交，请复核新候选稿。".into();
+                        } else if op == "apply" {
+                            self.notice = "已采纳，原稿可从版本历史恢复。本章及后续章节需重新定稿，其他候选需重新提交并校验。".into();
                             self.session.proposals = false;
                         }
                     }
@@ -750,7 +796,7 @@ impl Studio {
                 }
                 if let Some(id) = retry {
                     self.show(Panel::LocalAgent)?;
-                    self.form.agent.proposal = Some(id);
+                    self.form.agent.proposal = id;
                 }
                 if self.worker.is_some() {
                     self.task_controls(ui);

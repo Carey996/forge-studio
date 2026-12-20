@@ -46,10 +46,14 @@ impl Chapter {
         Ok(())
     }
     pub fn can_accept(&self, proposal: &Proposal, epoch: u64) -> bool {
-        proposal.epoch == epoch
-            && self.check_preflight().is_ok()
-            && !proposal.reviews.is_empty()
-            && !blocked(&proposal.reviews)
+        self.check_accept(proposal, epoch).is_ok()
+    }
+    fn check_accept(&self, p: &Proposal, epoch: u64) -> Result<()> {
+        ensure!(p.epoch == epoch, "提案已过期，请预检后重新提交并复核");
+        self.check_preflight()?;
+        ensure!(!p.reviews.is_empty(), "缺少候选稿写后校验，请点击复核");
+        ensure!(!blocked(&p.reviews), "候选稿复核有硬冲突，请修订后重新提交");
+        Ok(())
     }
     fn clear_expired(&mut self) {
         self.expired_pre.clear();
@@ -185,6 +189,31 @@ impl Book {
         });
         Ok(pid)
     }
+    pub fn resubmit(&mut self, n: usize, pid: u64, at: u64) -> Result<()> {
+        let c = self.chapter(n)?;
+        c.check_preflight()?;
+        let pos = c
+            .candidates
+            .iter()
+            .position(|p| p.id == pid)
+            .context("提案已不存在")?;
+        let p = &c.candidates[pos];
+        ensure!(p.epoch < self.epoch, "仅可重新提交过期候选稿");
+        ensure!(p.body != c.head().body, "与当前正文相同，无需提交");
+        ensure!(
+            !c.candidates
+                .iter()
+                .any(|q| q.epoch == self.epoch && q.body == p.body),
+            "已有相同候选稿，请直接复核"
+        );
+        let p = &mut self.chapters[n - 1].candidates[pos];
+        p.epoch = self.epoch;
+        p.id = self.serial + 1;
+        p.date = at;
+        p.reviews.clear();
+        Ok(())
+    }
+
     pub fn accept(
         &mut self,
         n: usize,
@@ -199,8 +228,7 @@ impl Book {
             .position(|p| p.id == pid)
             .context("提案已不存在")?;
         let p = &c.candidates[pos];
-        self.expect(p.epoch)?;
-        ensure!(c.can_accept(p, self.epoch), "提案必须通过写前、写后校验");
+        c.check_accept(p, self.epoch)?;
         let mut v = c.head().clone();
         v.body = p.body.clone();
         v.count = load_text(&p.body)?

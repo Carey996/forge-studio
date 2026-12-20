@@ -131,3 +131,40 @@ fn api_only_requests_authenticated_model_metadata() {
     assert_eq!(list["ids"], json!(["vendor/author"]));
     remote.join().unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn dsh_schema_exit_one_only_allows_known_projection_warning() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("dsh");
+    let warning = json!({"level":"warning","message":"config/skillsUrls/items: transform callback validation and normalization are not executed or projected"});
+    let mut schema = json!({"$defs":{"config":{"models":{"default":[{"id":"deepseek-flash"}]}}},
+        "x-cordis":{"profile":"headless","complete":false,"diagnostics":[warning]}});
+    let run = |data: &Value, code: i32| {
+        std::fs::write(&cli, format!("#!/bin/sh\n[ \"$*\" = '--profile headless --dump-config-schema' ] || exit 9\necho private-marker >&2\nprintf '%s' '{data}'\nexit {code}\n")).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_forge-pipeline"))
+            .args(["models", "dsh"])
+            .env("FORGE_CLI_DIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("private-marker"));
+        out
+    };
+    let ok = run(&schema, 1);
+    assert!(ok.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&ok.stdout).unwrap()["ids"],
+        json!(["deepseek-flash", "deepseek-account/deepseek-flash"])
+    );
+    assert!(!run(&schema, 2).status.success());
+    assert!(!run(&json!({}), 1).status.success());
+    schema["x-cordis"]["diagnostics"][0]["level"] = json!("error");
+    assert!(!run(&schema, 1).status.success());
+    schema["x-cordis"]["diagnostics"] = json!([warning,{"level":"warning","message":"other"}]);
+    assert!(!run(&schema, 1).status.success());
+    schema["x-cordis"]["diagnostics"] = json!([warning]);
+    schema["$defs"] = json!({});
+    assert!(!run(&schema, 1).status.success());
+}

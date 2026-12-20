@@ -2,6 +2,7 @@ mod agents;
 #[cfg(unix)]
 mod chapter_task;
 mod dispatch;
+mod draft_diff;
 mod editor;
 mod ide;
 mod materials;
@@ -94,6 +95,7 @@ struct Form {
     workspace: Option<PathBuf>,
     version: usize,
     preview: Value,
+    diff: draft_diff::Preview,
     desk: Option<dispatch::Desk>,
     role: String,
     client: String,
@@ -742,6 +744,31 @@ mod ui_tests {
         Ok(())
     }
     #[test]
+    fn quick_copy_uses_current_editor_fields() -> Result<()> {
+        let (_dir, mut ui) = editor()?;
+        ui.resize(1050, 680);
+        ui.app.select_chapter(1)?;
+        ui.frame();
+        let title = ui.app.session.title.clone();
+        let body = ui.app.session.body.clone();
+        assert_eq!(ui.click(Role::Button, "复制标题").clipboard, Some(title));
+        assert_eq!(ui.click(Role::Button, "复制正文").clipboard, Some(body));
+        assert_eq!(ui.app.state["signed"], true);
+        ui.app.select_chapter(5)?;
+        ui.app.session.title = "风起时".into();
+        ui.app.session.body = "　　第一段。\n\n第二段。🌙\n".into();
+        ui.app.session.dirty = Some(Instant::now());
+        ui.app.session.focus = true;
+        ui.frame();
+        assert_eq!(ui.click(Role::Button, "复制标题").clipboard.as_deref(), Some("风起时"));
+        assert_eq!(ui.click(Role::Button, "复制正文").clipboard.as_deref(), Some("　　第一段。\n\n第二段。🌙\n"));
+        ui.app.session.body = "　\n".into();
+        ui.frame();
+        assert!(ui.find(Role::Button, "复制正文").unwrap().node.is_disabled());
+        Ok(())
+    }
+
+    #[test]
     fn tab_switch_resize_and_long_chapter_input() -> Result<()> {
         let (_dir, mut ui) = editor()?;
         ui.resize(1050, 680);
@@ -939,7 +966,11 @@ mod ui_tests {
         ui.app.form.agent.writer = "codex".into();
         ui.app.form.agent.writer_model = "writer".into();
         ui.frame();
-        ui.click(Role::Button, "DSH · Flash");
+        ui.click(Role::Button, "DSH · 桌面账号");
+        ui.frame();
+        assert_eq!(ui.app.form.agent.review_model, local::DSH_ACCOUNT_MODEL);
+        assert_eq!(ui.app.form.agent.reviewer, "dsh");
+        ui.click(Role::Button, "DSH · API Key");
         ui.frame();
         assert_eq!(ui.app.form.agent.review_model, "deepseek-flash");
         ui.click(Role::Button, "Gemini · Flash");

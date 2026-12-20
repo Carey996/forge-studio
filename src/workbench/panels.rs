@@ -296,7 +296,7 @@ impl Studio {
                     ui.text(s(&d["body"])).w_fill().text_size(16).line_height(26);
                     if ui.button("恢复为新版本").primary().disabled(i+1==versions.len()).clicked(){self.change(json!({"op":"restore","index":i}))?;}
                 }
-                Some(Panel::CandidatePreview)=>{ui.text(s(&f.preview["body"])).w_fill().text_size(16).line_height(26);}
+                Some(Panel::CandidatePreview)=>f.diff.show(ui,s(&f.preview["body"])),
                 Some(Panel::EditConflict)=>{
                     info(ui,"其他窗口已修改作品。另存本章会保留本次输入和原书的最新内容。");
                     if ui.button("另存本章为独立作品").primary().clicked(){self.rescue()?;}
@@ -437,7 +437,8 @@ impl Studio {
             ui.text("快速选择校验员").font_semibold();
             ui.row().gap(8).children(|ui| {
                 for (cli, model, label) in [
-                    ("dsh", "deepseek-flash", "DSH · Flash"),
+                    ("dsh", local::DSH_ACCOUNT_MODEL, "DSH · 桌面账号"),
+                    ("dsh", "deepseek-flash", "DSH · API Key"),
                     ("codebuddy", "", "WorkBuddy · 默认"),
                     ("gemini", "flash", "Gemini · Flash"),
                     ("ollama", "", "Ollama · 本地"),
@@ -531,7 +532,7 @@ impl Studio {
         {
             info(
                 ui,
-                "DSH 留空沿用 Headless 配置。Flash 预设使用 API Key。使用桌面账号请在「选模型」选择 deepseek-account/deepseek-flash。",
+                "DSH 两个预设均用 Flash。桌面账号复用 DeepSeek Harness 登录，裸模型名使用官方 API Key。留空沿用 headless 配置。",
             );
         }
         if f.agent.reviewer == "gemini"
